@@ -410,6 +410,8 @@ static void DrawHelpPage(PanelState& ps) {
          "Pinch on any other page: resize the text"},
         {"双指拖动: 平移 3D 视角",
          "Two-finger drag: pan the 3D view"},
+        {"地面视角双指开合: 缩放视场",
+         "Ground view pinch: zoom the field of view"},
         {"点击天体: 选中并聚焦",
          "Tap a body: select and focus"},
         {"底部拉手: 展开/收起控制面板",
@@ -746,6 +748,7 @@ void DrawMobileUI(Renderer& renderer, Scene& scene, gx::OrbitCamera& cam,
     ImGuiIO& io = ImGui::GetIO();
     static bool s_moreOpen = false;
 
+    ps.mobileShell = true;
     ps.mobilePage = std::clamp(ps.mobilePage, 0, (int)PG_COUNT - 1);
 
     // A page that is simply there the next frame reads as a redraw. Fading it

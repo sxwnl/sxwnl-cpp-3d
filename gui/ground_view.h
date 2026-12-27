@@ -19,6 +19,13 @@ bool DrawGroundEclipseView(Scene& scene, PanelState& ps, const EclipseEvent& e,
                            ImVec2 origin, float w, float h, bool hovered,
                            float topInset = 0.0f);
 
+// True when the 3-D viewport is standing on the ground for the selected eclipse.
+bool GroundEclipseViewActive(const PanelState& ps);
+
+// Pinch / wheel zoom for the ground view. `factor` is the same camera pinch
+// factor the solar-system page uses: below 1 when the fingers spread.
+void ApplyGroundViewZoom(PanelState& ps, float factor);
+
 } // namespace sx
 
 #endif

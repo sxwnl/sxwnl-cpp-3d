@@ -29,6 +29,7 @@
 #include "panels.h"
 #include "ui_mobile.h"
 #include "renderer.h"
+#include "ground_view.h"
 #include "scene.h"
 #include "lunar.h"
 #include "lat_lon_data.h"
@@ -775,6 +776,7 @@ void drawFrame(android_app* app, Engine& e) {
     // A long pause in the background would otherwise arrive as one huge step.
     if (delta > 0.5) delta = 0.5;
 
+    sx::TickEclipsePlayback(e.scene, e.panelState);
     e.scene.clock().advance(delta);
     e.scene.update();
     e.camera.updateFocus(static_cast<float>(delta));
@@ -787,8 +789,14 @@ void drawFrame(android_app* app, Engine& e) {
     // other page there is no camera to drive, so the same gesture resizes the
     // text instead, which is the one thing a reader wants to change on a phone.
     const bool cameraPage = (e.panelState.mobilePage == 0);
+    e.panelState.mobileShell = true;
     if (cameraPage) {
-        if (g_pendingPinchZoom != 1.0f) e.camera.zoom(g_pendingPinchZoom);
+        if (g_pendingPinchZoom != 1.0f) {
+            if (sx::GroundEclipseViewActive(e.panelState))
+                sx::ApplyGroundViewZoom(e.panelState, g_pendingPinchZoom);
+            else
+                e.camera.zoom(g_pendingPinchZoom);
+        }
         if (g_pendingPanX != 0.0f || g_pendingPanY != 0.0f)
             e.camera.pan(g_pendingPanX, g_pendingPanY);
     } else if (g_pendingPinchZoom != 1.0f) {

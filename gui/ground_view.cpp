@@ -667,8 +667,11 @@ bool DrawGroundEclipseView(Scene& scene, PanelState& ps, const EclipseEvent& e,
     {
         char buf[128];
         std::snprintf(buf, sizeof(buf), "%s  %.1f°",
-                      UI(ps, "拖动看四周，滚轮缩放，双击归位。视场",
-                             "Drag to look around, wheel to zoom, double-click to recentre. FOV"),
+                      GetTouchMode()
+                          ? UI(ps, "拖动看四周，双指开合缩放，双击归位。视场",
+                                   "Drag to look around, pinch to zoom, double-tap to recentre. FOV")
+                          : UI(ps, "拖动看四周，滚轮缩放，双击归位。视场",
+                                   "Drag to look around, wheel to zoom, double-click to recentre. FOV"),
                       ps.groundFovDeg);
         ImVec2 ts = ImGui::CalcTextSize(buf);
         ImVec2 hp{p0.x + UiS(12.0f), p1.y - ts.y - UiS(14.0f)};
@@ -679,6 +682,19 @@ bool DrawGroundEclipseView(Scene& scene, PanelState& ps, const EclipseEvent& e,
     }
 
     return true;
+}
+
+bool GroundEclipseViewActive(const PanelState& ps) {
+    return ps.selectedEclipse >= 0 &&
+           ps.selectedEclipse < (int)ps.eclipseEvents.size() &&
+           ps.vpEclipseView == PanelState::EV_Ground;
+}
+
+void ApplyGroundViewZoom(PanelState& ps, float factor) {
+    if (!(factor > 0.0f) || !std::isfinite(factor)) return;
+    // Spreading the fingers is factor < 1 and should narrow the field, matching
+    // the solar-system camera where the same gesture flies closer.
+    ps.groundFovDeg = std::clamp(ps.groundFovDeg * factor, 0.6f, 110.0f);
 }
 
 } // namespace sx

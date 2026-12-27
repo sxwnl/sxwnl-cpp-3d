@@ -149,6 +149,10 @@ struct PanelState {
     bool mobileSheetOpen = false;
     // Desktop-only: preview the phone layout in the desktop window.
     bool mobilePreview = false;
+    // True for the current frame when DrawMobileUI is the shell, including
+    // Android, a narrow wasm viewport, and the desktop phone-layout preview.
+    // Shared controls use this to open the matching phone page.
+    bool mobileShell = false;
     // User-tunable text density, applied through io.FontGlobalScale. Lets the
     // reader trade text size against how much fits on a small screen.
     float fontScale = 1.0f;
@@ -180,6 +184,9 @@ struct PanelState {
     float eclipseSpacePitch = 12.0f;
     int eclipseViewMode = 0; // 0=globe/shadow, 1=three-body light cone
     bool eclipseDemoActive = false;
+    // Set when the reader changes the rate during an eclipse demo, so the
+    // automatic crawl does not fight a speed they just chose.
+    bool eclipseSpeedManual = false;
     float eclipseSavedSpeed = 5.0f;
     int   eclipseSavedUnit = 2;      // speed preset to restore when the demo ends
     float eclipseSavedAmount = 5.0f;
@@ -261,6 +268,9 @@ void DrawTimeControls(Scene& scene, PanelState& ps);
 void DrawJumpDate(Scene& scene, PanelState& ps);
 // Compact simulation time + transport + rate, for any page that animates.
 void DrawTransportBar(Scene& scene, PanelState& ps);
+// Slow the clock while a selected eclipse is on screen, and give the reader's
+// own rate back afterwards. Call once per frame before the clock advances.
+void TickEclipsePlayback(Scene& scene, PanelState& ps);
 void DrawDisplaySettings(Scene& scene, RenderOptions& ropt, PanelState& ps);
 void DrawSelectedBodyInfo(Scene& scene, PanelState& ps, gx::OrbitCamera& cam);
 
