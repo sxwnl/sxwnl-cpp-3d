@@ -481,7 +481,7 @@ int main() {
     colors[ImGuiCol_SeparatorActive]       = ImVec4(0.48f, 0.72f, 0.95f, 0.90f);
     colors[ImGuiCol_Tab]                   = ImVec4(0.075f, 0.105f, 0.165f, 0.95f);
     colors[ImGuiCol_TabHovered]            = ImVec4(0.19f, 0.30f, 0.48f, 1.00f);
-    colors[ImGuiCol_TabActive]             = ImVec4(0.14f, 0.24f, 0.40f, 1.00f);
+    colors[ImGuiCol_TabSelected]           = ImVec4(0.14f, 0.24f, 0.40f, 1.00f);
     colors[ImGuiCol_TableHeaderBg]         = ImVec4(0.105f, 0.15f, 0.24f, 1.00f);
     colors[ImGuiCol_TableBorderStrong]     = ImVec4(0.24f, 0.34f, 0.50f, 0.75f);
     colors[ImGuiCol_TableBorderLight]      = ImVec4(0.18f, 0.25f, 0.38f, 0.55f);
@@ -702,7 +702,7 @@ int main() {
 
         // Text size is a user setting on both shells; Android drives it with a
         // pinch, here it is the slider on the settings page of the phone layout.
-        ImGui::GetIO().FontGlobalScale = ps.fontScale;
+        ImGui::GetStyle().FontScaleMain = ps.fontScale;
 
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
