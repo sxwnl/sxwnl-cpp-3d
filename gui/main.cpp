@@ -713,7 +713,7 @@ int main() {
 
         // Text size is a user setting on both shells; Android drives it with a
         // pinch, here it is the slider on the settings page of the phone layout.
-        ImGui::GetIO().FontGlobalScale = ps.fontScale;
+        ImGui::GetStyle().FontScaleMain = ps.fontScale;
 
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();

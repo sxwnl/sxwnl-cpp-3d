@@ -12,7 +12,7 @@ add_subdirectory(${SXWNL_ROOT} ${CMAKE_CURRENT_BINARY_DIR}/sxwnl)
 include(FetchContent)
 FetchContent_Declare(imgui
   GIT_REPOSITORY https://github.com/ocornut/imgui.git
-  GIT_TAG 83f668625ad45364de71d385aeb6a5dd04bee02e)
+  GIT_TAG v1.93.1-docking)
 FetchContent_Declare(stb
   GIT_REPOSITORY https://github.com/nothings/stb.git
   GIT_TAG 2c980bb59875b0d32144a71867fbdebb2f77cd20)

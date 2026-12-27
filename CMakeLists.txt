@@ -95,17 +95,19 @@ endif()
 if (SXWNL_BUILD_GUI)
   include(FetchContent)
 
-  # --- Dear ImGui (docking branch) ---
+  # --- Dear ImGui (pinned docking release; the docking branch moves) ---
+  # ImGuiCol_TabActive was renamed to ImGuiCol_TabSelected in 1.90.9; 1.93.1
+  # commented the old alias out, which broke GUI builds that tracked docking.
   FetchContent_Declare(imgui
     GIT_REPOSITORY https://github.com/ocornut/imgui.git
-    GIT_TAG docking
+    GIT_TAG v1.93.1-docking
     GIT_SHALLOW ON)
 
   # --- STB image loader (header-only, no CMakeLists in stb repo) ---
+  # Same commit the Android build already pins, so desktop/web/APK stay aligned.
   FetchContent_Declare(stb
     GIT_REPOSITORY https://github.com/nothings/stb.git
-    GIT_TAG master
-    GIT_SHALLOW ON)
+    GIT_TAG 2c980bb59875b0d32144a71867fbdebb2f77cd20)
   FetchContent_GetProperties(stb)
   if(NOT stb_POPULATED)
     FetchContent_Populate(stb)

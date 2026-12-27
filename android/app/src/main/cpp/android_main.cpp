@@ -815,7 +815,7 @@ void drawFrame(android_app* app, Engine& e) {
         static_cast<float>(g_insetTop.load(std::memory_order_relaxed)),
         static_cast<float>(g_insetRight.load(std::memory_order_relaxed)),
         static_cast<float>(g_insetBottom.load(std::memory_order_relaxed)));
-    ImGui::GetIO().FontGlobalScale = e.panelState.fontScale;
+    ImGui::GetStyle().FontScaleMain = e.panelState.fontScale;
 
     // Feed anything the IME committed since the last frame, before NewFrame
     // latches the input queue.

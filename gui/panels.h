@@ -153,7 +153,7 @@ struct PanelState {
     // Android, a narrow wasm viewport, and the desktop phone-layout preview.
     // Shared controls use this to open the matching phone page.
     bool mobileShell = false;
-    // User-tunable text density, applied through io.FontGlobalScale. Lets the
+    // User-tunable text density, applied through style.FontScaleMain. Lets the
     // reader trade text size against how much fits on a small screen.
     float fontScale = 1.0f;
     // Almanac (黄历) mode: adds 宜忌 / 吉神凶煞 and the classical day markers to
