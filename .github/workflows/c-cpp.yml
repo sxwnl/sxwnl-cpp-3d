@@ -13,7 +13,7 @@ jobs:
   # ── 原有控制台构建（Linux，make，零依赖）──────────────────────────────────
   build-linux-console:
     name: Linux (make, console only)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: make test1
@@ -22,7 +22,7 @@ jobs:
   # ── Linux cmake 验证（含 GUI，X11 模式，无 Wayland）────────────────────
   build-linux-cmake:
     name: Linux (cmake, GUI+X11)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: Install GL/X11 dev packages
@@ -59,9 +59,13 @@ jobs:
 
   build-android:
     name: Android (GLES 3, APK)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
