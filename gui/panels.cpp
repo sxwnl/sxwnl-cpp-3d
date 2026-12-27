@@ -1540,10 +1540,12 @@ static bool ClockInEclipseWindow(const Scene& scene, const EclipseEvent& e) {
     double first = 0.0, last = 0.0;
     EclipseSpan(e, first, last);
     const double now = SceneUtcToTd(scene);
-    // Two hours of pad so a jump to greatest eclipse, or a clock that is
-    // already running toward first contact, still counts as watching it.
+    // Two hours of lead-in so a clock already running toward first contact
+    // slows before the contacts themselves. The window ends at last contact:
+    // a trailing pad would start the crawl again on the next frame after the
+    // demonstration gave the calendar rate back.
     const double pad = 2.0 / 24.0;
-    return now >= first - pad && now <= last + pad;
+    return now >= first - pad && now <= last;
 }
 
 static void RememberEclipseSpeed(Scene& scene, PanelState& ps) {
@@ -1570,6 +1572,7 @@ static void StartEclipseDemo(Scene& scene, PanelState& ps, const EclipseEvent& e
     EclipseSpan(e, first, last);
     scene.clock().jd = eclipseTdToUtcJD(first);
     ApplyEclipseDemoSpeed(scene, ps, e);
+    ps.eclipseHoldAtEnd = true;
     scene.clock().playing = true;
     if (ps.mobileShell) ps.mobilePage = 0;
 }
@@ -1578,9 +1581,9 @@ static void StartEclipseDemo(Scene& scene, PanelState& ps, const EclipseEvent& e
 // eclipse's crawl - or snapped back to five days a second while still running -
 // the globe strobes through day and night, which is not what the viewer asked
 // to look at.
-static void StopEclipseDemo(Scene& scene, PanelState& ps) {
+static void StopEclipseDemo(Scene& scene, PanelState& ps, bool pause) {
     if (!ps.eclipseDemoActive) return;
-    scene.clock().playing = false;
+    if (pause) scene.clock().playing = false;
     if (!ps.eclipseSpeedManual) {
         scene.clock().speedDaysPerSec = ps.eclipseSavedSpeed;
         ps.speedUnit   = ps.eclipseSavedUnit;
@@ -1588,6 +1591,7 @@ static void StopEclipseDemo(Scene& scene, PanelState& ps) {
     }
     ps.eclipseDemoActive = false;
     ps.eclipseSpeedManual = false;
+    ps.eclipseHoldAtEnd = false;
 }
 
 // Stop it once it has run past last contact. Called from the viewport as well
@@ -1596,7 +1600,7 @@ static void StopEclipseDemo(Scene& scene, PanelState& ps) {
 static void UpdateEclipseDemo(Scene& scene, PanelState& ps) {
     if (ps.selectedEclipse < 0 || ps.selectedEclipse >= (int)ps.eclipseEvents.size()) {
         if (ps.eclipseDemoActive && !ps.eclipseSpeedManual)
-            StopEclipseDemo(scene, ps);
+            StopEclipseDemo(scene, ps, ps.eclipseHoldAtEnd);
         return;
     }
     const EclipseEvent& e = ps.eclipseEvents[ps.selectedEclipse];
@@ -1605,7 +1609,7 @@ static void UpdateEclipseDemo(Scene& scene, PanelState& ps) {
     const double now = SceneUtcToTd(scene);
 
     if (ps.eclipseDemoActive && now > last) {
-        StopEclipseDemo(scene, ps);
+        StopEclipseDemo(scene, ps, ps.eclipseHoldAtEnd);
         return;
     }
 
@@ -1615,9 +1619,10 @@ static void UpdateEclipseDemo(Scene& scene, PanelState& ps) {
     // eclipse window now takes the demonstration pace, unless the reader has
     // already chosen a rate of their own.
     if (scene.clock().playing && !ps.eclipseSpeedManual && ClockInEclipseWindow(scene, e)) {
-        if (!ps.eclipseDemoActive)
+        if (!ps.eclipseDemoActive) {
             ApplyEclipseDemoSpeed(scene, ps, e);
-        else {
+            ps.eclipseHoldAtEnd = false;
+        } else {
             const double perSec = EclipseDemoDaysPerSec(e);
             scene.clock().speedDaysPerSec = (float)perSec;
         }
@@ -3204,7 +3209,7 @@ static void DrawEclipsePills(Scene& scene, PanelState& ps, const EclipseEvent* e
                     // - and with nothing selected the viewport is the ordinary
                     // solar system again. The search list is untouched, so one
                     // tap on the eclipse page brings all of this back.
-                    StopEclipseDemo(scene, ps);
+                    StopEclipseDemo(scene, ps, true);
                     ps.selectedEclipse = -1;
                     ps.eclipsePath.clear();
                     ps.eclipseLimits = EclipseLimits{};

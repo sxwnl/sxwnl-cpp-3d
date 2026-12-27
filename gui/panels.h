@@ -187,6 +187,9 @@ struct PanelState {
     // Set when the reader changes the rate during an eclipse demo, so the
     // automatic crawl does not fight a speed they just chose.
     bool eclipseSpeedManual = false;
+    // "Play from start" holds the clock when the eclipse ends. Ordinary
+    // playback that merely slowed down for the eclipse keeps running.
+    bool eclipseHoldAtEnd = false;
     float eclipseSavedSpeed = 5.0f;
     int   eclipseSavedUnit = 2;      // speed preset to restore when the demo ends
     float eclipseSavedAmount = 5.0f;
