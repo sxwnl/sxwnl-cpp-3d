@@ -32,6 +32,7 @@
 #include "ui_mobile.h"
 #include "renderer.h"
 #include "scene.h"
+#include "ground_view.h"
 
 #include "../lunar/lunar.h"
 #include "../mylib/tool.h"
@@ -481,7 +482,11 @@ int main() {
     colors[ImGuiCol_SeparatorActive]       = ImVec4(0.48f, 0.72f, 0.95f, 0.90f);
     colors[ImGuiCol_Tab]                   = ImVec4(0.075f, 0.105f, 0.165f, 0.95f);
     colors[ImGuiCol_TabHovered]            = ImVec4(0.19f, 0.30f, 0.48f, 1.00f);
+#if IMGUI_VERSION_NUM >= 19090
     colors[ImGuiCol_TabSelected]           = ImVec4(0.14f, 0.24f, 0.40f, 1.00f);
+#else
+    colors[ImGuiCol_TabActive]             = ImVec4(0.14f, 0.24f, 0.40f, 1.00f);
+#endif
     colors[ImGuiCol_TableHeaderBg]         = ImVec4(0.105f, 0.15f, 0.24f, 1.00f);
     colors[ImGuiCol_TableBorderStrong]     = ImVec4(0.24f, 0.34f, 0.50f, 0.75f);
     colors[ImGuiCol_TableBorderLight]      = ImVec4(0.18f, 0.25f, 0.38f, 0.55f);
@@ -672,6 +677,7 @@ int main() {
         double now = glfwGetTime();
         double dt  = now - c.last; c.last = now;
 
+        sx::TickEclipsePlayback(scene, ps);
         scene.clock().advance(dt);
         scene.update();
         cam.updateFocus((float)dt);
@@ -686,7 +692,12 @@ int main() {
         // it at full width, so there the gesture always drives the camera.
         if (g_pinchZoom != 1.0f || g_panX != 0.0f || g_panY != 0.0f) {
             if (!useMobileShell || ps.mobilePage == 0) {
-                if (g_pinchZoom != 1.0f) cam.zoom(g_pinchZoom);
+                if (g_pinchZoom != 1.0f) {
+                    if (sx::GroundEclipseViewActive(ps))
+                        sx::ApplyGroundViewZoom(ps, g_pinchZoom);
+                    else
+                        cam.zoom(g_pinchZoom);
+                }
                 if (g_panX != 0.0f || g_panY != 0.0f) cam.pan(g_panX, g_panY);
             } else if (g_pinchZoom != 1.0f) {
                 const float before = ps.fontScale;
@@ -708,6 +719,7 @@ int main() {
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
 
+        ps.mobileShell = useMobileShell;
         if (useMobileShell) {
             // Same shell Android runs, so the phone layout can be checked here
             // without a device. View > Phone layout turns it off again on
