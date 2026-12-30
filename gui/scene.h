@@ -117,8 +117,8 @@ struct MoonData {
 
 struct SimClock {
     double jd;               // current UTC Julian Day (double for precision)
-    bool playing = false;
-    float speedDaysPerSec = 5.0f;
+    bool playing = true;
+    float speedDaysPerSec = 1.0f / 86400.0f;
 
     void advance(double realDtSec) {
         if (playing) jd += (double)speedDaysPerSec * realDtSec;

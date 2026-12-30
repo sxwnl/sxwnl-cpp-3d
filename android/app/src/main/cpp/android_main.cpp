@@ -683,6 +683,12 @@ Attach loadContent(android_app* app, Engine& e) {
     // LoadAppSettings so a saved preference still wins.
     e.panelState.fontScale = 1.4f;
     sx::LoadAppSettings(e.renderOptions, e.panelState);
+    // Open directly on the live real-time Solar System view (1:1, no fast-forward).
+    e.panelState.mobilePage = 0;
+    e.panelState.speedUnit = 0;
+    e.panelState.speedAmount = 1.0f;
+    e.scene.clock().jd = sx::nowJD();
+    e.scene.clock().playing = true;
     e.scene.clock().speedDaysPerSec =
         static_cast<float>(sx::speedToDaysPerSecond(e.panelState.speedUnit,
                                                     e.panelState.speedAmount));
@@ -692,6 +698,7 @@ Attach loadContent(android_app* app, Engine& e) {
         e.panelState.month = e.panelState.calMonth = date.M;
         e.panelState.day = date.D;
         e.panelState.hour = date.h;
+        e.panelState.minute = date.m;
         e.panelState.eclipseYear = date.Y;
         e.panelState.eclipseMonth = date.M;
     }

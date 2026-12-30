@@ -614,6 +614,12 @@ int main() {
     ps.toolsPanelWidth *= g_wasmUiScale;
 #endif
     sx::LoadAppSettings(ropt, ps);
+    // Open directly on the live real-time Solar System view (1:1, no fast-forward).
+    ps.mobilePage = 0;
+    ps.speedUnit = 0;
+    ps.speedAmount = 1.0f;
+    scene.clock().jd = sx::nowJD();
+    scene.clock().playing = true;
     scene.clock().speedDaysPerSec =
         (float)sx::speedToDaysPerSecond(ps.speedUnit, ps.speedAmount);
     if (const char* tab = std::getenv("SXWNL_ACTIVE_TAB")) {
@@ -626,6 +632,7 @@ int main() {
         ps.month = ps.calMonth = d.M;
         ps.day  = d.D;
         ps.hour = d.h;
+        ps.minute = d.m;
         ps.eclipseYear = d.Y;
         ps.eclipseMonth = d.M;
     }

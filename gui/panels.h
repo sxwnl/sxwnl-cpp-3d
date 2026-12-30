@@ -135,9 +135,10 @@ struct PanelState {
     bool moonRealOrientation = true;
 
     // Local-time display and continuous playback preset.
+    // Defaults to live 1:1 real-time (1 s / real s).
     float timezoneHours = 8.0f;
-    int speedUnit = 2;              // 0=seconds, 1=hours, 2=days per real second
-    float speedAmount = 5.0f;
+    int speedUnit = 0;              // 0=seconds, 1=hours, 2=days per real second
+    float speedAmount = 1.0f;
 
     // Active tab index in DrawToolsPanel (0=params, 1=calendar, 5=moonphase, 6=eclipse)
     int activeTab = 0;
@@ -190,9 +191,17 @@ struct PanelState {
     // "Play from start" holds the clock when the eclipse ends. Ordinary
     // playback that merely slowed down for the eclipse keeps running.
     bool eclipseHoldAtEnd = false;
-    float eclipseSavedSpeed = 5.0f;
-    int   eclipseSavedUnit = 2;      // speed preset to restore when the demo ends
-    float eclipseSavedAmount = 5.0f;
+    float eclipseSavedSpeed = 1.0f / 86400.0f;
+    int   eclipseSavedUnit = 0;      // speed preset to restore when the demo ends
+    float eclipseSavedAmount = 1.0f;
+    // Ground-view speed guard: prevents orbital/day-scale rates from strobing
+    // day and night when watching from the surface, while restoring the
+    // reader's orbital rate upon returning to orbital view.
+    bool  groundSpeedActive = false;
+    bool  groundSpeedManual = false;
+    float groundSavedSpeed = 1.0f / 86400.0f;
+    int   groundSavedUnit = 0;
+    float groundSavedAmount = 1.0f;
     bool eclipseShowTexture    = true;   // 3D textured Earth in globe view
     bool eclipseShowBoundaries = false;  // admin boundary overlay (needs world_b.bin)
     bool eclipseShowLimits     = true;   // 界线图曲线(初亏/复圆闭合环等)

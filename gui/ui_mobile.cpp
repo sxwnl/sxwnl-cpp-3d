@@ -603,6 +603,10 @@ static void DrawNavRail(PanelState& ps, bool landscape, float x, float y,
                  ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                  ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
                  ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollWithMouse);
+    // Keep the bottom/side navigation menu fixed at its reference visual size
+    // when the user pinches or drags the text-scale slider.
+    const float navRefScale = GetTouchMode() ? 1.4f : 1.0f;
+    ImGui::SetWindowFontScale(navRefScale / std::max(ps.fontScale, 0.01f));
 
     const int n = kPrimaryN + 1;   // + the "more" entry
     ImDrawList* dl = ImGui::GetWindowDrawList();

@@ -1,5 +1,6 @@
 #include "panels.h"
 #include "ground_view.h"
+#include "playback_policy.h"
 
 #include <algorithm>
 #include <cfloat>
@@ -1440,7 +1441,8 @@ static std::string EclipseTypeText(const PanelState& ps, const EclipseEvent& e) 
 }
 
 // Wall-clock seconds one eclipse demo should take from first to last contact.
-static const double kEclipseDemoSeconds = 45.0;
+// Playback policy constants (kEclipseDemoSeconds, ground speed cap, live 1:1)
+// live in playback_policy.h so unit tests exercise the exact same rules.
 
 // Render a clock rate as "N 秒/真实秒" etc., auto-picking the unit so the
 // number stays readable — 1/1440 d/s reads as "1 分/真实秒", not "0.00069 日/秒".
@@ -1529,104 +1531,79 @@ static void PlaceEclipseFocusCamera(const Scene& scene, gx::OrbitCamera& cam,
     cam.focusing = false;
 }
 
-static double EclipseDemoDaysPerSec(const EclipseEvent& e) {
-    double first = 0.0, last = 0.0;
-    EclipseSpan(e, first, last);
-    double span = (last > first) ? (last - first) : (3.0 / 24.0);
-    return std::clamp(span / kEclipseDemoSeconds, 0.5 / 1440.0, 15.0 / 1440.0);
+static PlaybackPolicyState ExportPolicyState(const PanelState& ps) {
+    PlaybackPolicyState st;
+    st.speedUnit          = ps.speedUnit;
+    st.speedAmount        = ps.speedAmount;
+    st.eclipseDemoActive  = ps.eclipseDemoActive;
+    st.eclipseSpeedManual = ps.eclipseSpeedManual;
+    st.eclipseHoldAtEnd   = ps.eclipseHoldAtEnd;
+    st.eclipseSavedSpeed  = ps.eclipseSavedSpeed;
+    st.eclipseSavedUnit   = ps.eclipseSavedUnit;
+    st.eclipseSavedAmount = ps.eclipseSavedAmount;
+    st.groundSpeedActive  = ps.groundSpeedActive;
+    st.groundSpeedManual  = ps.groundSpeedManual;
+    st.groundSavedSpeed   = ps.groundSavedSpeed;
+    st.groundSavedUnit    = ps.groundSavedUnit;
+    st.groundSavedAmount  = ps.groundSavedAmount;
+    return st;
 }
 
-static bool ClockInEclipseWindow(const Scene& scene, const EclipseEvent& e) {
-    double first = 0.0, last = 0.0;
-    EclipseSpan(e, first, last);
-    const double now = SceneUtcToTd(scene);
-    // Two hours of lead-in so a clock already running toward first contact
-    // slows before the contacts themselves. The window ends at last contact:
-    // a trailing pad would start the crawl again on the next frame after the
-    // demonstration gave the calendar rate back.
-    const double pad = 2.0 / 24.0;
-    return now >= first - pad && now <= last;
+static void ImportPolicyState(PanelState& ps, const PlaybackPolicyState& st) {
+    ps.speedUnit          = st.speedUnit;
+    ps.speedAmount        = st.speedAmount;
+    ps.eclipseDemoActive  = st.eclipseDemoActive;
+    ps.eclipseSpeedManual = st.eclipseSpeedManual;
+    ps.eclipseHoldAtEnd   = st.eclipseHoldAtEnd;
+    ps.eclipseSavedSpeed  = st.eclipseSavedSpeed;
+    ps.eclipseSavedUnit   = st.eclipseSavedUnit;
+    ps.eclipseSavedAmount = st.eclipseSavedAmount;
+    ps.groundSpeedActive  = st.groundSpeedActive;
+    ps.groundSpeedManual  = st.groundSpeedManual;
+    ps.groundSavedSpeed   = st.groundSavedSpeed;
+    ps.groundSavedUnit    = st.groundSavedUnit;
+    ps.groundSavedAmount  = st.groundSavedAmount;
 }
 
-static void RememberEclipseSpeed(Scene& scene, PanelState& ps) {
-    if (ps.eclipseDemoActive) return;
-    ps.eclipseSavedSpeed  = scene.clock().speedDaysPerSec;
-    ps.eclipseSavedUnit   = ps.speedUnit;
-    ps.eclipseSavedAmount = ps.speedAmount;
-}
-
-static void ApplyEclipseDemoSpeed(Scene& scene, PanelState& ps, const EclipseEvent& e) {
-    RememberEclipseSpeed(scene, ps);
-    ps.eclipseDemoActive = true;
-    ps.eclipseSpeedManual = false;
-    const double perSec = EclipseDemoDaysPerSec(e);
-    scene.clock().speedDaysPerSec = (float)perSec;
-    // Keep the sidebar preset in step; otherwise it keeps showing the old rate
-    // and the next nudge of that control snaps the demo speed away.
-    ps.speedUnit = 0;                                  // seconds / real second
-    ps.speedAmount = (float)(perSec * 86400.0);
+static void ResetClockToLiveNow(Scene& scene, PanelState& ps) {
+    PlaybackPolicyState st = ExportPolicyState(ps);
+    ResetPolicyToLiveRealtime(scene.clock(), st, nowJD());
+    ImportPolicyState(ps, st);
 }
 
 static void StartEclipseDemo(Scene& scene, PanelState& ps, const EclipseEvent& e) {
     double first = 0.0, last = 0.0;
     EclipseSpan(e, first, last);
     scene.clock().jd = eclipseTdToUtcJD(first);
-    ApplyEclipseDemoSpeed(scene, ps, e);
-    ps.eclipseHoldAtEnd = true;
+    PlaybackPolicyState st = ExportPolicyState(ps);
+    BeginEclipseDemoSpeed(scene.clock(), st, first, last);
+    st.eclipseHoldAtEnd = true;
     scene.clock().playing = true;
+    ImportPolicyState(ps, st);
     if (ps.mobileShell) ps.mobilePage = 0;
 }
 
-// End a demonstration and give the clock its own rate back. Left on the
-// eclipse's crawl - or snapped back to five days a second while still running -
-// the globe strobes through day and night, which is not what the viewer asked
-// to look at.
+// End a demonstration and give the clock its own rate back.
 static void StopEclipseDemo(Scene& scene, PanelState& ps, bool pause) {
-    if (!ps.eclipseDemoActive) return;
-    if (pause) scene.clock().playing = false;
-    if (!ps.eclipseSpeedManual) {
-        scene.clock().speedDaysPerSec = ps.eclipseSavedSpeed;
-        ps.speedUnit   = ps.eclipseSavedUnit;
-        ps.speedAmount = ps.eclipseSavedAmount;
-    }
-    ps.eclipseDemoActive = false;
-    ps.eclipseSpeedManual = false;
-    ps.eclipseHoldAtEnd = false;
+    PlaybackPolicyState st = ExportPolicyState(ps);
+    EndEclipseDemoSpeed(scene.clock(), st, pause);
+    if (ps.vpEclipseView != PanelState::EV_Ground || ps.selectedEclipse < 0)
+        RestoreGroundSavedSpeed(scene.clock(), st);
+    ImportPolicyState(ps, st);
 }
 
-// Stop it once it has run past last contact. Called from the viewport as well
-// as the eclipse page, so a run started from either still ends when the eclipse
-// does.
+// Pace playback inside an eclipse window and keep ground view from strobing
+// day and night at orbital/day-scale speeds.
 static void UpdateEclipseDemo(Scene& scene, PanelState& ps) {
-    if (ps.selectedEclipse < 0 || ps.selectedEclipse >= (int)ps.eclipseEvents.size()) {
-        if (ps.eclipseDemoActive && !ps.eclipseSpeedManual)
-            StopEclipseDemo(scene, ps, ps.eclipseHoldAtEnd);
-        return;
-    }
-    const EclipseEvent& e = ps.eclipseEvents[ps.selectedEclipse];
+    const bool hasEclipse =
+        (ps.selectedEclipse >= 0 && ps.selectedEclipse < (int)ps.eclipseEvents.size());
     double first = 0.0, last = 0.0;
-    EclipseSpan(e, first, last);
-    const double now = SceneUtcToTd(scene);
-
-    if (ps.eclipseDemoActive && now > last) {
-        StopEclipseDemo(scene, ps, ps.eclipseHoldAtEnd);
-        return;
-    }
-
-    // Play, resume, and the viewport transport all used to leave the calendar
-    // rate alone, so a jump to greatest eclipse followed by Play ran through
-    // the contacts in a fraction of a second. Any playback that is inside the
-    // eclipse window now takes the demonstration pace, unless the reader has
-    // already chosen a rate of their own.
-    if (scene.clock().playing && !ps.eclipseSpeedManual && ClockInEclipseWindow(scene, e)) {
-        if (!ps.eclipseDemoActive) {
-            ApplyEclipseDemoSpeed(scene, ps, e);
-            ps.eclipseHoldAtEnd = false;
-        } else {
-            const double perSec = EclipseDemoDaysPerSec(e);
-            scene.clock().speedDaysPerSec = (float)perSec;
-        }
-    }
+    if (hasEclipse) EclipseSpan(ps.eclipseEvents[ps.selectedEclipse], first, last);
+    const bool groundView = hasEclipse && (ps.vpEclipseView == PanelState::EV_Ground);
+    PlaybackPolicyState st = ExportPolicyState(ps);
+    TickPlaybackPolicy(scene.clock(), st, hasEclipse, first, last,
+                       SceneUtcToTd(scene), groundView);
+    ImportPolicyState(ps, st);
 }
 
 void TickEclipsePlayback(Scene& scene, PanelState& ps) {
@@ -2273,7 +2250,7 @@ void DrawMainMenuBar(Scene& scene, RenderOptions& ropt, PanelState& ps) {
         if (ImGui::MenuItem(UI(ps, "\u663e\u793a\u6708\u7403", "Show moon"), nullptr, &ropt.showMoon))   {}
         if (ImGui::MenuItem(UI(ps, "\u6807\u7b7e\u540d\u79f0", "Show labels"), nullptr, &ropt.showLabels)) {}
         ImGui::Separator();
-        if (ImGui::MenuItem(UI(ps, "\u56de\u5230\u4eca\u5929", "Today")))  scene.clock().jd = nowJD();
+        if (ImGui::MenuItem(UI(ps, "\u56de\u5230\u4eca\u5929", "Today")))  ResetClockToLiveNow(scene, ps);
         if (ImGui::MenuItem(UI(ps, "\u64ad\u653e/\u6682\u505c", "Play/Pause"))) scene.clock().playing = !scene.clock().playing;
         ImGui::Separator();
         // Lets the Android layout be reviewed on the desktop build.
@@ -2368,11 +2345,10 @@ void DrawClockCard(Scene& scene, PanelState& ps) {
                 clk.playing = true;
         }
         ImGui::SameLine();
-        // today
+        // today (live real-time)
         if (IconButton("##today", sz, icol,
                 [](ImDrawList* d, ImVec2 p, float s, ImU32 c){ DrawIconHome(d,p,s,c); })) {
-            clk.jd = nowJD();
-            clk.playing = false;
+            ResetClockToLiveNow(scene, ps);
         }
         ImGui::SameLine();
         ImGui::TextColored(clk.playing ? ImVec4(0.45f, 0.95f, 0.62f, 1.0f)
@@ -2424,8 +2400,10 @@ void DrawTimeControls(Scene& scene, PanelState& ps) {
                                          -100000.0f, 100000.0f, "x = %.3f");
         if (!std::isfinite(ps.speedAmount)) ps.speedAmount = 0.0f;
         if (speedChanged) {
-            clk.speedDaysPerSec = (float)speedToDaysPerSecond(ps.speedUnit, ps.speedAmount);
-            if (ps.eclipseDemoActive) ps.eclipseSpeedManual = true;
+            PlaybackPolicyState st = ExportPolicyState(ps);
+            ApplyManualRateChange(clk, st, ps.speedUnit, ps.speedAmount,
+                                  GroundEclipseViewActive(ps));
+            ImportPolicyState(ps, st);
         }
         ImGui::TextDisabled("%s %.8g d/s", UI(ps, "\u6362\u7b97:", "Converted:"), clk.speedDaysPerSec);
     }
@@ -2455,8 +2433,7 @@ void DrawTransportBar(Scene& scene, PanelState& ps) {
     ImGui::SameLine();
     if (IconButton("##tp_today", sz, icol,
             [](ImDrawList* d, ImVec2 p, float s2, ImU32 c) { DrawIconHome(d, p, s2, c); })) {
-        clk.jd = nowJD();
-        clk.playing = false;
+        ResetClockToLiveNow(scene, ps);
     }
     ImGui::SameLine();
     ImGui::TextColored({0.72f, 0.90f, 1.0f, 1.0f}, "%04d-%02d-%02d %02d:%02d",
@@ -2474,8 +2451,10 @@ void DrawTransportBar(Scene& scene, PanelState& ps) {
                                 -100000.0f, 100000.0f, "x = %.3f");
     if (!std::isfinite(ps.speedAmount)) ps.speedAmount = 0.0f;
     if (changed) {
-        clk.speedDaysPerSec = (float)speedToDaysPerSecond(ps.speedUnit, ps.speedAmount);
-        if (ps.eclipseDemoActive) ps.eclipseSpeedManual = true;
+        PlaybackPolicyState st = ExportPolicyState(ps);
+        ApplyManualRateChange(clk, st, ps.speedUnit, ps.speedAmount,
+                              GroundEclipseViewActive(ps));
+        ImportPolicyState(ps, st);
     }
 }
 
@@ -3065,8 +3044,7 @@ static void DrawViewportClockBadge(Scene& scene, PanelState& ps, ImVec2 origin) 
         if (IconButton("##vp_today", sz, icol,
                 [](ImDrawList* d2, ImVec2 p2, float s2, ImU32 c2) {
                     DrawIconHome(d2, p2, s2, c2); })) {
-            clk.jd = nowJD();
-            clk.playing = false;
+            ResetClockToLiveNow(scene, ps);
         }
 
         // Image() leaves the cursor one ItemSpacing below CursorMaxPos, so
@@ -3209,11 +3187,11 @@ static void DrawEclipsePills(Scene& scene, PanelState& ps, const EclipseEvent* e
                     // - and with nothing selected the viewport is the ordinary
                     // solar system again. The search list is untouched, so one
                     // tap on the eclipse page brings all of this back.
-                    StopEclipseDemo(scene, ps, true);
                     ps.selectedEclipse = -1;
                     ps.eclipsePath.clear();
                     ps.eclipseLimits = EclipseLimits{};
                     ps.vpEclipseView = PanelState::EV_Orbital;
+                    StopEclipseDemo(scene, ps, true);
                     break;
             }
         }
@@ -3686,7 +3664,7 @@ void LoadAppSettings(RenderOptions& ropt, PanelState& ps) {
     ps.timezoneHours = std::clamp(ps.timezoneHours, -12.0f, 14.0f);
     ps.timezoneHours = std::round(ps.timezoneHours * 4.0f) / 4.0f;
     ps.speedUnit = std::clamp(ps.speedUnit, 0, 2);
-    if (!std::isfinite(ps.speedAmount)) ps.speedAmount = 5.0f;
+    if (!std::isfinite(ps.speedAmount)) ps.speedAmount = 1.0f;
     ps.observerLongitude = std::clamp(ps.observerLongitude, -180.0, 180.0);
     ps.observerLatitude = std::clamp(ps.observerLatitude, -90.0, 90.0);
     ps.eclipseViewMode = std::clamp(ps.eclipseViewMode, 0, 1);
