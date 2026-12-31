@@ -1,6 +1,7 @@
 #include "renderer.h"
 #include "star_catalog.h"
 #include "sky_atlas.h"
+#include "milky_tone.h"
 #include "sky_data.h"
 
 // Magnitude limits for the "星空密度" setting (index 3 = whole catalogue).
@@ -320,6 +321,7 @@ static const char* kFS_milky =
     "  -0.0548755604,  0.4941094279, -0.8676661490,\n"
     "  -0.8734370902, -0.4448296300, -0.1980763734,\n"
     "  -0.4838350155,  0.7469822445,  0.4559837762);\n"
+    SXWNL_MILKY_TONE_GLSL
     "void main(){\n"
     "  vec4 a = uInvViewProj * vec4(vNdc, -1.0, 1.0);\n"
     "  vec4 b = uInvViewProj * vec4(vNdc,  1.0, 1.0);\n"
@@ -331,7 +333,7 @@ static const char* kFS_milky =
     "  float u = 0.5 - l / 6.28318530718;\n"
     "  float v = 0.5 + bb / 3.14159265359;\n"
     "  vec3 c = texture(uTex, vec2(u, v)).rgb;\n"
-    "  frag = vec4(c * uBrightness, 1.0);\n"
+    "  frag = vec4(darkMilkyWay(c) * uBrightness, 1.0);\n"
     "}\n";
 
 // Constellation stick figures: J2000 directions transformed like the stars.
@@ -1935,7 +1937,7 @@ void Renderer::drawMilkyWay(const Scene& scene, const gx::Mat4& vp, const gx::Or
     glUniform3f(glGetUniformLocation(milkyProg_, "uWJ1"), w2j[1], w2j[4], w2j[7]);
     glUniform3f(glGetUniformLocation(milkyProg_, "uWJ2"), w2j[2], w2j[5], w2j[8]);
     glUniform1f(glGetUniformLocation(milkyProg_, "uBrightness"),
-                std::clamp(opt.milkyWayBrightness, 0.0f, 3.0f) * 0.85f);
+                std::clamp(opt.milkyWayBrightness, 0.0f, 3.0f));
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, milkyTex_);
     glUniform1i(glGetUniformLocation(milkyProg_, "uTex"), 0);

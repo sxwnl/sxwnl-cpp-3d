@@ -2,8 +2,13 @@
 #include "ground_scene.h"
 #include "star_catalog.h"
 #include "sky_atlas.h"
+#include "milky_tone.h"
 #include "sky_data.h"
 #include "gles/gl_compat.h"
+#if !defined(SXWNL_USE_GLES)
+#define GLFW_INCLUDE_NONE
+#include <GLFW/glfw3.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -237,11 +242,144 @@ void eqToHoriz(double raRad, double decRad, double lstRad, double latRad,
 
 unsigned int g_groundSkyTex = 0;
 
+#if defined(SXWNL_USE_GLES)
+#define MW_GET_ATTRIB glGetAttribLocation
+#define MW_BIND_ATTRIB glBindAttribLocation
+#define MW_GET_UNIFORM glGetUniformfv
+#else
+// The vendored desktop GL loader does not expose these few queries.
+using MwGetAttrib = GLint (APIENTRY*)(GLuint, const GLchar*);
+using MwBindAttrib = void (APIENTRY*)(GLuint, GLuint, const GLchar*);
+using MwGetUniform = void (APIENTRY*)(GLuint, GLint, GLfloat*);
+struct MwDesktopGL {
+    MwGetAttrib getAttrib = reinterpret_cast<MwGetAttrib>(glfwGetProcAddress("glGetAttribLocation"));
+    MwBindAttrib bindAttrib = reinterpret_cast<MwBindAttrib>(glfwGetProcAddress("glBindAttribLocation"));
+    MwGetUniform getUniform = reinterpret_cast<MwGetUniform>(glfwGetProcAddress("glGetUniformfv"));
+};
+MwDesktopGL& mwGL() {
+    static MwDesktopGL gl;
+    return gl;
+}
+#define MW_GET_ATTRIB mwGL().getAttrib
+#define MW_BIND_ATTRIB mwGL().bindAttrib
+#define MW_GET_UNIFORM mwGL().getUniform
+#endif
+#ifndef GL_CURRENT_PROGRAM
+#define GL_CURRENT_PROGRAM 0x8B8D
+#endif
+
+GLuint g_groundMilkyProg = 0;
+GLuint g_groundPrevProg = 0;
+bool g_groundMilkyTried = false;
+bool g_groundRestoreProg = true;
+
+GLuint compileGroundShader(GLenum type, const char* src) {
+    GLuint sh = glCreateShader(type);
+    glShaderSource(sh, 1, &src, nullptr);
+    glCompileShader(sh);
+    GLint ok = 0;
+    glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[1024];
+        glGetShaderInfoLog(sh, sizeof(log), nullptr, log);
+        std::fprintf(stderr, "[ground milky way shader] %s\n", log);
+        glDeleteShader(sh);
+        return 0;
+    }
+    return sh;
+}
+
+GLuint createGroundMilkyProgram(GLuint imguiProg) {
+    #if !defined(SXWNL_USE_GLES)
+    if (!mwGL().getAttrib || !mwGL().bindAttrib || !mwGL().getUniform) return 0;
+#endif
+    static const char* vs =
+        SXWNL_GLSL_VERSION
+        "uniform mat4 ProjMtx;\n"
+        "in vec2 Position;\n"
+        "in vec2 UV;\n"
+        "in vec4 Color;\n"
+        "out vec2 Frag_UV;\n"
+        "out vec4 Frag_Color;\n"
+        "void main(){\n"
+        "  Frag_UV = UV;\n"
+        "  Frag_Color = Color;\n"
+        "  gl_Position = ProjMtx * vec4(Position.xy, 0.0, 1.0);\n"
+        "}\n";
+    static const char* fs =
+        SXWNL_GLSL_VERSION
+        "uniform sampler2D Texture;\n"
+        "in vec2 Frag_UV;\n"
+        "in vec4 Frag_Color;\n"
+        "out vec4 Out_Color;\n"
+        SXWNL_MILKY_TONE_GLSL
+        "void main(){\n"
+        "  vec3 c = darkMilkyWay(texture(Texture, Frag_UV).rgb);\n"
+        "  Out_Color = vec4(c * Frag_Color.rgb, Frag_Color.a);\n"
+        "}\n";
+    GLuint v = compileGroundShader(GL_VERTEX_SHADER, vs);
+    GLuint f = compileGroundShader(GL_FRAGMENT_SHADER, fs);
+    if (!v || !f) {
+        if (v) glDeleteShader(v);
+        if (f) glDeleteShader(f);
+        return 0;
+    }
+    GLuint p = glCreateProgram();
+    glAttachShader(p, v);
+    glAttachShader(p, f);
+    // Reuse ImGui's vertex array, matching its attribute locations.
+    const char* attrs[] = {"Position", "UV", "Color"};
+    for (const char* name : attrs) {
+        GLint loc = MW_GET_ATTRIB(imguiProg, name);
+        if (loc >= 0) MW_BIND_ATTRIB(p, (GLuint)loc, name);
+    }
+    glLinkProgram(p);
+    glDeleteShader(v);
+    glDeleteShader(f);
+    GLint ok = 0;
+    glGetProgramiv(p, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char log[1024];
+        glGetProgramInfoLog(p, sizeof(log), nullptr, log);
+        std::fprintf(stderr, "[ground milky way program] %s\n", log);
+        glDeleteProgram(p);
+        return 0;
+    }
+    return p;
+}
+
 void groundBlendAdditive(const ImDrawList*, const ImDrawCmd*) {
     glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+#if !defined(SXWNL_USE_GLES)
+    if (!mwGL().getAttrib || !mwGL().bindAttrib || !mwGL().getUniform) {
+        glBlendFunc(GL_ZERO, GL_ONE);
+        g_groundPrevProg = 0;
+        g_groundRestoreProg = false;
+        return;
+    }
+#endif
+    GLint prev = 0;
+    glGetIntegerv(GL_CURRENT_PROGRAM, &prev);
+    g_groundPrevProg = (GLuint)prev;
+    if (!g_groundMilkyTried && prev) {
+        g_groundMilkyTried = true;
+        g_groundMilkyProg = createGroundMilkyProgram((GLuint)prev);
+    }
+    if (g_groundMilkyProg) {
+        GLfloat proj[16];
+        MW_GET_UNIFORM((GLuint)prev, glGetUniformLocation((GLuint)prev, "ProjMtx"), proj);
+        glUseProgram(g_groundMilkyProg);
+        glUniformMatrix4fv(glGetUniformLocation(g_groundMilkyProg, "ProjMtx"), 1, GL_FALSE, proj);
+        glUniform1i(glGetUniformLocation(g_groundMilkyProg, "Texture"), 0);
+    } else {
+        // Do not expose the untuned panorama if the dark-sky shader failed.
+        glBlendFunc(GL_ZERO, GL_ONE);
+    }
 }
 void groundBlendNormal(const ImDrawList*, const ImDrawCmd*) {
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    if (g_groundRestoreProg) glUseProgram(g_groundPrevProg);
+    g_groundRestoreProg = true;
 }
 
 // Inverse of SkyProjection::project: screen point -> azimuth / altitude.
