@@ -371,10 +371,10 @@ static void DrawSettingsPage(Scene& scene, RenderOptions& ropt, PanelState& ps) 
     ImGui::SameLine();
     if (ImGui::RadioButton("English", !ps.useChinese)) ps.useChinese = false;
 
-    // Only offered where the desktop shell is actually reachable.
-    if (!GetTouchMode() && ps.mobilePreview) {
-        if (ImGui::Button(UI(ps, "返回桌面布局", "Back to desktop layout")))
-            ps.mobilePreview = false;
+    // Always offer switching back to the desktop layout (desktop app, web, and Android).
+    if (ImGui::Button(UI(ps, "切换到电脑端布局", "Switch to desktop layout"))) {
+        ps.uiLayoutMode = LM_Desktop;
+        ps.mobilePreview = false;
     }
 
     ImGui::Spacing();
@@ -688,7 +688,7 @@ static void DrawNavRail(PanelState& ps, bool landscape, float x, float y,
 static void DrawMoreSheet(PanelState& ps, ImVec2 pos, ImVec2 size, bool& moreOpen) {
     float w = std::min(size.x - UiS(24.0f), UiS(420.0f));
     float rowH = UiS(52.0f) + ImGui::GetStyle().ItemSpacing.y;
-    float h = std::min(size.y - UiS(24.0f), rowH * (float)kSecondaryN + UiS(56.0f));
+    float h = std::min(size.y - UiS(24.0f), rowH * (float)(kSecondaryN + 1) + UiS(68.0f));
     ImGui::SetNextWindowPos(ImVec2(pos.x + (size.x - w) * 0.5f, pos.y + UiS(12.0f)),
                             ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Always);
@@ -708,6 +708,13 @@ static void DrawMoreSheet(PanelState& ps, ImVec2 pos, ImVec2 size, bool& moreOpe
             ps.mobilePage = page;
             moreOpen = false;
         }
+    }
+    ImGui::Separator();
+    if (ListRow("##more_desktop_layout", IC_GEAR,
+                UI(ps, "切换到电脑端布局", "Switch to desktop layout"), false)) {
+        ps.uiLayoutMode = LM_Desktop;
+        ps.mobilePreview = false;
+        moreOpen = false;
     }
     ImGui::End();
     ImGui::PopStyleVar();

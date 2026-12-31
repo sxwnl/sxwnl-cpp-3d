@@ -116,6 +116,36 @@ inline bool IconButton(const char* id, float sz, ImU32 iconColor, DrawFn draw) {
 constexpr float kFontScaleMin = 0.60f;
 constexpr float kFontScaleMax = 2.20f;
 
+// Desktop-only text density (independent of mobile fontScale and the locked
+// mobile bottom navigation bar). Base font is rasterized at 16px, so 0.875
+// yields ~14px equivalent on 1x and HiDPI desktop displays.
+constexpr float kDesktopFontScaleDefault = 0.875f;
+constexpr float kDesktopFontScaleMin     = 0.70f;
+constexpr float kDesktopFontScaleMax     = 1.40f;
+
+// Layout preference shared by desktop, web, and Android. Auto keeps desktop
+// on wide screens and mobile on phones; Desktop / Mobile let the user switch
+// freely in either direction and persist the choice.
+enum UiLayoutMode {
+    LM_Auto    = 0,
+    LM_Desktop = 1,
+    LM_Mobile  = 2,
+};
+
+inline int ClampUiLayoutMode(int mode) {
+    if (mode < LM_Auto || mode > LM_Mobile) return LM_Auto;
+    return mode;
+}
+
+inline bool ResolveUseMobileShell(int uiLayoutMode, bool isMobileDeviceViewport) {
+    switch (ClampUiLayoutMode(uiLayoutMode)) {
+        case LM_Desktop: return false;
+        case LM_Mobile:  return true;
+        case LM_Auto:
+        default:         return isMobileDeviceViewport;
+    }
+}
+
 struct PanelState {
     // Shared date inputs
     int year = 2024, month = 1, day = 1, hour = 12, minute = 0;
@@ -149,15 +179,20 @@ struct PanelState {
     // sheet is expanded. Persisted so the app reopens where it was left.
     int  mobilePage = 0;
     bool mobileSheetOpen = false;
-    // Desktop-only: preview the phone layout in the desktop window.
+    // Layout preference (LM_Auto / LM_Desktop / LM_Mobile), persisted across
+    // runs. mobilePreview is kept in sync for backward compatibility.
+    int  uiLayoutMode = LM_Auto;
     bool mobilePreview = false;
     // True for the current frame when DrawMobileUI is the shell, including
     // Android, a narrow wasm viewport, and the desktop phone-layout preview.
     // Shared controls use this to open the matching phone page.
     bool mobileShell = false;
-    // User-tunable text density, applied through style.FontScaleMain. Lets the
-    // reader trade text size against how much fits on a small screen.
+    // Mobile-shell text density, applied through style.FontScaleMain when
+    // mobileShell is active.
     float fontScale = 1.0f;
+    // Desktop-shell text density, applied through style.FontScaleMain when
+    // mobileShell is false. Independent of mobile fontScale.
+    float desktopFontScale = kDesktopFontScaleDefault;
     // Almanac (黄历) mode: adds 宜忌 / 吉神凶煞 and the classical day markers to
     // the day details, and relabels the calendar accordingly.
     bool showAlmanac = false;
@@ -246,6 +281,11 @@ struct PanelState {
     float groundLookPitchDeg = 0.0f;
     // Active procedural ground scene (GS_Blank .. GS_PineNight). Default: 草地远山.
     int   groundScene = GS_Meadow;
+    // Visually magnify Sun/Moon/planets/bright stars in wide-FOV ground view
+    // while keeping relative eclipse geometry exact. Default: ON.
+    bool  groundMagnifyBodies = true;
+    // One-shot trigger to re-anchor the fixed ground camera to the target body.
+    bool  groundResetAnchor = false;
 };
 
 // Top menu bar (call before any window so it sits above the dockspace).

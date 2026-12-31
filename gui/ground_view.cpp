@@ -205,18 +205,138 @@ float hash01(int i) {
     return (float)(x & 0xFFFFFF) / (float)0xFFFFFF;
 }
 
+// Local sidereal time (degrees) from J2000-relative UT days and east longitude.
+double localSiderealDeg(double utDaysJ2K, double lonDeg) {
+    double gmst = 280.46061837 + 360.98564736629 * utDaysJ2K;
+    double lst = std::fmod(gmst + lonDeg, 360.0);
+    if (lst < 0.0) lst += 360.0;
+    return lst;
+}
+
+// Equatorial (RA, Dec in radians) to horizontal (azimuth deg N->E, altitude deg).
+void eqToHoriz(double raRad, double decRad, double lstRad, double latRad,
+               double& outAzDeg, double& outAltDeg) {
+    double H = lstRad - raRad;
+    double sinAlt = std::sin(latRad) * std::sin(decRad) +
+                    std::cos(latRad) * std::cos(decRad) * std::cos(H);
+    sinAlt = std::clamp(sinAlt, -1.0, 1.0);
+    double alt = std::asin(sinAlt);
+    double y = -std::cos(decRad) * std::sin(H);
+    double x =  std::sin(decRad) * std::cos(latRad) -
+                std::cos(decRad) * std::sin(latRad) * std::cos(H);
+    double az = std::atan2(y, x) * 180.0 / kPI;
+    if (az < 0.0) az += 360.0;
+    outAzDeg = az;
+    outAltDeg = alt * 180.0 / kPI;
+}
+
+// Background stars placed on the celestial sphere (fixed RA/Dec) so they wheel
+// naturally with sidereal time while the ground stays stationary.
 void drawStars(ImDrawList* dl, const SkyProjection& proj, ImVec2 p0, ImVec2 p1,
-               float visibility) {
+               float visibility, double lstDeg, double latDeg, float bodyScale) {
     if (visibility <= 0.02f) return;
-    for (int i = 0; i < 220; ++i) {
-        double az = hash01(i * 3 + 1) * 360.0;
-        double alt = std::asin(hash01(i * 3 + 2)) * 180.0 / kPI; // even over the dome
+    const double lstRad = deg2rad(lstDeg);
+    const double latRad = deg2rad(latDeg);
+    const float magBoost = 1.0f + 0.45f * clamp01f((bodyScale - 1.0f) / 10.0f);
+    for (int i = 0; i < 360; ++i) {
+        double raRad  = hash01(i * 3 + 1) * 2.0 * kPI;
+        double decRad = std::asin(hash01(i * 3 + 2) * 2.0 - 1.0); // uniform on sphere
+        double az, alt;
+        eqToHoriz(raRad, decRad, lstRad, latRad, az, alt);
+        if (alt <= 0.2) continue;
+        // Skip stars behind the observer's hemisphere.
+        double dAz = az - proj.viewAz;
+        while (dAz < -180.0) dAz += 360.0;
+        while (dAz >  180.0) dAz -= 360.0;
+        if (std::fabs(dAz) > 89.0 && proj.viewAlt < 70.0) continue;
+
         ImVec2 p = proj.project(az, alt);
         if (p.x < p0.x || p.x > p1.x || p.y < p0.y || p.y > p1.y) continue;
         float m = hash01(i * 3 + 3);
-        float r = 0.6f + m * 1.5f;
-        float a = visibility * (0.25f + 0.75f * m * m);
-        dl->AddCircleFilled(p, r, IM_COL32(226, 234, 255, (int)(a * 255.0f)), 6);
+        float r = (0.7f + m * 1.6f) * magBoost;
+        float a = clamp01f(visibility * (0.30f + 0.70f * m * m) * (magBoost > 1.05f ? 1.15f : 1.0f));
+        // Subtle spectral tint for bright stars.
+        int cr = 226, cg = 234, cb = 255;
+        if (m > 0.85f) {
+            float tint = hash01(i * 5 + 7);
+            if (tint < 0.35f)      { cr = 255; cg = 232; cb = 198; }
+            else if (tint < 0.65f) { cr = 212; cg = 230; cb = 255; }
+            else                   { cr = 255; cg = 248; cb = 232; }
+            if (magBoost > 1.05f) {
+                addRadialGlow(dl, p, r * 0.6f, r * 2.6f,
+                              IM_COL32(cr, cg, cb, (int)(a * 110.0f)),
+                              IM_COL32(cr, cg, cb, 0), 12);
+            }
+        }
+        dl->AddCircleFilled(p, r, IM_COL32(cr, cg, cb, (int)(a * 255.0f)), 8);
+    }
+}
+
+// Naked-eye planets (Mercury..Saturn) projected from Scene's heliocentric
+// ecliptic positions into the observer's horizontal frame.
+void drawGroundPlanets(ImDrawList* dl, const Scene& scene, const PanelState& ps,
+                       const SkyProjection& proj, ImVec2 p0, ImVec2 p1,
+                       float skyLight, double lstDeg, double latDeg, float bodyScale) {
+    const auto& bodies = scene.bodies();
+    const auto& states = scene.states();
+    if (bodies.size() != states.size()) return;
+    int earthIdx = -1;
+    for (size_t i = 0; i < bodies.size(); ++i) {
+        if (!bodies[i].isSun && bodies[i].xt == 0) { earthIdx = (int)i; break; }
+    }
+    if (earthIdx < 0) return;
+
+    const double* exyz = states[earthIdx].helioXYZ;
+    const double kEpsRad = 23.4392911 * kPI / 180.0;
+    const double cosEps = std::cos(kEpsRad), sinEps = std::sin(kEpsRad);
+    const double lstRad = deg2rad(lstDeg);
+    const double latRad = deg2rad(latDeg);
+    const float magBoost = 1.0f + 0.65f * clamp01f((bodyScale - 1.0f) / 10.0f);
+
+    for (size_t i = 0; i < bodies.size(); ++i) {
+        const BodyInfo& b = bodies[i];
+        if (b.isSun || b.xt <= 0 || b.xt > 5) continue; // Mercury(1)..Saturn(5)
+        // Brightest planets (Venus=2, Jupiter=4) emerge earlier in twilight/totality.
+        float thresh = (b.xt == 2 || b.xt == 4) ? 0.55f : 0.35f;
+        float vis = clamp01f(1.0f - skyLight / thresh);
+        if (vis <= 0.03f) continue;
+
+        double gx = states[i].helioXYZ[0] - exyz[0];
+        double gy = states[i].helioXYZ[1] - exyz[1];
+        double gz = states[i].helioXYZ[2] - exyz[2];
+        double eqx = gx;
+        double eqy = gy * cosEps - gz * sinEps;
+        double eqz = gy * sinEps + gz * cosEps;
+        double dist = std::sqrt(eqx * eqx + eqy * eqy + eqz * eqz);
+        if (dist < 1e-6) continue;
+        double raRad  = std::atan2(eqy, eqx);
+        double decRad = std::asin(std::clamp(eqz / dist, -1.0, 1.0));
+        double az, alt;
+        eqToHoriz(raRad, decRad, lstRad, latRad, az, alt);
+        if (alt <= 0.5) continue;
+
+        double dAz = az - proj.viewAz;
+        while (dAz < -180.0) dAz += 360.0;
+        while (dAz >  180.0) dAz -= 360.0;
+        if (std::fabs(dAz) > 88.0 && proj.viewAlt < 70.0) continue;
+
+        ImVec2 p = proj.project(az, alt);
+        if (p.x < p0.x || p.x > p1.x || p.y < p0.y || p.y > p1.y) continue;
+
+        float baseR = (b.xt == 2) ? 3.2f : (b.xt == 4 ? 2.9f : 2.3f);
+        float r = baseR * magBoost;
+        int cr = std::clamp((int)(b.color[0] * 180.0f + 75.0f), 140, 255);
+        int cg = std::clamp((int)(b.color[1] * 180.0f + 75.0f), 140, 255);
+        int cb = std::clamp((int)(b.color[2] * 180.0f + 75.0f), 140, 255);
+        addRadialGlow(dl, p, r * 0.7f, r * 3.0f,
+                      IM_COL32(cr, cg, cb, (int)(vis * 150.0f)),
+                      IM_COL32(cr, cg, cb, 0), 16);
+        dl->AddCircleFilled(p, r, IM_COL32(cr, cg, cb, (int)(vis * 255.0f)), 14);
+        if (vis > 0.35f) {
+            const char* lbl = ps.useChinese ? b.name.c_str() : b.pinyin.c_str();
+            dl->AddText(ImVec2(p.x + r + 3.0f, p.y - r - 2.0f),
+                        IM_COL32(cr, cg, cb, (int)(vis * 185.0f)), lbl);
+        }
     }
 }
 
@@ -257,7 +377,7 @@ void addSoftCloudPuff(ImDrawList* dl, ImVec2 c, float rx, float ry,
 
 void drawGroundClouds(ImDrawList* dl, const SkyProjection& proj,
                       const GroundSceneMesh& mesh, const GroundLighting& L,
-                      ImVec2 p0, ImVec2 p1) {
+                      ImVec2 p0, ImVec2 p1, double wallDriftDeg) {
     if (mesh.clouds.empty()) return;
     const float ppd = proj.pxPerDeg();
     // Fade clouds slightly in deep night so stars remain prominent, while keeping
@@ -265,13 +385,15 @@ void drawGroundClouds(ImDrawList* dl, const SkyProjection& proj,
     const float visScale = 0.30f + 0.70f * gsClamp01(L.dayFactor + L.twilightFactor * 0.7f + L.moonFactor * 0.4f);
 
     for (const CloudCluster& cl : mesh.clouds) {
-        double dAz = cl.azDeg - proj.viewAz;
+        double clAz = std::fmod(cl.azDeg + wallDriftDeg, 360.0);
+        if (clAz < 0.0) clAz += 360.0;
+        double dAz = clAz - proj.viewAz;
         while (dAz < -180.0) dAz += 360.0;
         while (dAz >  180.0) dAz -= 360.0;
         if (std::fabs(dAz) > 85.0) continue;
 
         for (const CloudPuff& pf : cl.puffs) {
-            double az = cl.azDeg + pf.azOffsetDeg;
+            double az = clAz + pf.azOffsetDeg;
             double alt = cl.altDeg + pf.altOffsetDeg;
             if (alt < 0.5) continue;
             ImVec2 c = proj.project(az, alt);
@@ -486,8 +608,8 @@ void drawCorona(ImDrawList* dl, ImVec2 c, float rm, float strength) {
 }
 
 void drawSolarSky(ImDrawList* dl, const SkyView& sky, const SkyProjection& proj,
-                  ImVec2 sunP) {
-    const float ppd = proj.pxPerDeg();
+                  ImVec2 sunP, float bodyScale) {
+    const float ppd = proj.pxPerDeg() * bodyScale;
     float rs = std::max((float)sky.sun.radiusDeg * ppd, 1.0f);
     float rm = std::max((float)sky.moon.radiusDeg * ppd, 1.0f);
     ImVec2 moonP{sunP.x + (float)sky.moonDx * ppd, sunP.y - (float)sky.moonDy * ppd};
@@ -552,8 +674,8 @@ void drawSolarSky(ImDrawList* dl, const SkyView& sky, const SkyProjection& proj,
 //  The Moon, in Earth's shadow
 // ---------------------------------------------------------------------------
 void drawLunarSky(ImDrawList* dl, const SkyView& sky, const SkyProjection& proj,
-                  ImVec2 moonP) {
-    const float ppd = proj.pxPerDeg();
+                  ImVec2 moonP, float bodyScale) {
+    const float ppd = proj.pxPerDeg() * bodyScale;
     float rmoon = std::max((float)sky.moon.radiusDeg * ppd, 2.0f);
     ImVec2 shadowP{moonP.x + (float)sky.shadowDx * ppd, moonP.y - (float)sky.shadowDy * ppd};
     float rUmb = (float)sky.umbraRadiusDeg * ppd;
@@ -718,23 +840,38 @@ bool DrawGroundEclipseView(Scene& scene, PanelState& ps, const EclipseEvent& e,
         }
         if (io.MouseWheel != 0.0f)
             ps.groundFovDeg *= std::pow(0.88f, std::clamp(io.MouseWheel, -8.0f, 8.0f));
-        if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+        if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
             ps.groundLookYawDeg = ps.groundLookPitchDeg = 0.0f;
+            ps.groundResetAnchor = true;
+        }
     }
     ps.groundFovDeg = std::clamp(ps.groundFovDeg, 0.6f, 110.0f);
-    ps.groundLookYawDeg = std::clamp(ps.groundLookYawDeg, -120.0f, 120.0f);
-    ps.groundLookPitchDeg = std::clamp(ps.groundLookPitchDeg, -75.0f, 75.0f);
+    ps.groundLookYawDeg = std::clamp(ps.groundLookYawDeg, -180.0f, 180.0f);
+    ps.groundLookPitchDeg = std::clamp(ps.groundLookPitchDeg, -89.0f, 89.0f);
 
     const SkyBodyView& target = solar ? sky.sun : sky.moon;
+    // Anchor the observer's horizontal camera orientation once on entry,
+    // eclipse/observer switch, or explicit recentre. During playback the
+    // camera stays fixed to the ground so terrain, trees, and mountains never
+    // move or spin with simulation time.
+    static GroundCameraAnchor s_anchor;
+    if (ps.groundResetAnchor ||
+        GroundAnchorNeedsReset(s_anchor, ps.selectedEclipse, ps.groundBestSeat, lon, lat)) {
+        s_anchor.valid = true;
+        s_anchor.eclipseIndex = ps.selectedEclipse;
+        s_anchor.bestSeat = ps.groundBestSeat;
+        s_anchor.observerLon = lon;
+        s_anchor.observerLat = lat;
+        s_anchor.baseAzDeg = target.azimuthDeg;
+        s_anchor.baseAltDeg = std::clamp(target.altitudeDeg, -89.8, 89.8);
+        ps.groundResetAnchor = false;
+    }
+
     SkyProjection proj;
     proj.centre = ImVec2(origin.x + w * 0.5f, origin.y + h * 0.5f);
     proj.k = (float)(0.5 * std::min(w, h) / std::tan(deg2rad(ps.groundFovDeg * 0.5)));
-    proj.viewAz = target.azimuthDeg + ps.groundLookYawDeg;
-    // Nearly the full range: the best seat for a lunar eclipse is the point the
-    // Moon stands straight over, and clamping the view lower than the body left
-    // it hanging off the top of the frame. The last degree is kept back because
-    // the horizon line is drawn at tan(viewAlt) and the zenith has no azimuth.
-    proj.viewAlt = std::clamp(target.altitudeDeg + ps.groundLookPitchDeg, -89.8, 89.8);
+    ComputeGroundViewOrientation(s_anchor, ps.groundLookYawDeg, ps.groundLookPitchDeg,
+                                 proj.viewAz, proj.viewAlt);
 
     // Two independent terms: how much of the Sun is left (the eclipse) and where
     // the Sun is (the ordinary day and night). A lunar eclipse leaves the first
@@ -754,8 +891,10 @@ bool DrawGroundEclipseView(Scene& scene, PanelState& ps, const EclipseEvent& e,
         dl->AddRectFilledMultiColor(ImVec2(p0.x, y0), ImVec2(p1.x, y1),
                                     toCol(c0), toCol(c0), toCol(c1), toCol(c1));
     }
+    const float bodyScale = ComputeGroundBodyScale(ps.groundFovDeg, ps.groundMagnifyBodies);
+    const double lstDeg = localSiderealDeg(ut, lon);
     float starVis = clamp01f(1.0f - skyLight * 2.4f);
-    drawStars(dl, proj, p0, p1, starVis);
+    drawStars(dl, proj, p0, p1, starVis, lstDeg, lat, bodyScale);
 
     // ---- Procedural ground scene & clouds ----------------------------------
     const GroundSceneMesh& gMesh = cachedGroundScene(ps.groundScene);
@@ -764,21 +903,25 @@ bool DrawGroundEclipseView(Scene& scene, PanelState& ps, const EclipseEvent& e,
         sky.moon.altitudeDeg, sky.moon.azimuthDeg,
         (float)sky.moonIllum, solar ? 0.0f : (float)sky.umbralMagnitude);
 
-    // Clouds sit in the upper sky behind mountains and behind celestial bodies.
-    drawGroundClouds(dl, proj, gMesh, gLight, p0, p1);
+    // Clouds drift very gently with wall-clock time (never with celestial rotation).
+    const double cloudDriftDeg = std::fmod(ImGui::GetTime() * 0.04, 360.0);
+    drawGroundClouds(dl, proj, gMesh, gLight, p0, p1, cloudDriftDeg);
     drawGroundSceneMesh(dl, proj, gMesh, gLight, p0, p1);
 
     // ---- The bodies --------------------------------------------------------
     // Clipped at the mathematical horizon so the ground occludes anything below
-    // the horizon, while above-horizon Sun, Moon, and corona are never wrongly
-    // blocked by procedural clouds, mountains, or trees.
+    // the horizon, while above-horizon Sun, Moon, planets, and corona are never
+    // wrongly blocked by procedural clouds, mountains, or trees.
     const bool targetUp = target.altitudeDeg > -target.radiusDeg;
     const float hy = proj.horizonY();
-    if (targetUp && hy > p0.y) {
+    if (hy > p0.y) {
         dl->PushClipRect(p0, ImVec2(p1.x, std::min(p1.y, hy)), true);
-        ImVec2 tp = proj.project(target.azimuthDeg, target.altitudeDeg);
-        if (solar) drawSolarSky(dl, sky, proj, tp);
-        else       drawLunarSky(dl, sky, proj, tp);
+        drawGroundPlanets(dl, scene, ps, proj, p0, p1, skyLight, lstDeg, lat, bodyScale);
+        if (targetUp) {
+            ImVec2 tp = proj.project(target.azimuthDeg, target.altitudeDeg);
+            if (solar) drawSolarSky(dl, sky, proj, tp, bodyScale);
+            else       drawLunarSky(dl, sky, proj, tp, bodyScale);
+        }
         dl->PopClipRect();
     }
     drawHorizonCompass(dl, proj, ps, p0, p1, gMesh.id == GS_Blank);

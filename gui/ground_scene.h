@@ -745,6 +745,58 @@ inline GroundSceneMesh BuildGroundScene(int sceneId) {
     return mesh;
 }
 
+// ---------------------------------------------------------------------------
+//  Ground-view visual body magnification & fixed-horizon camera anchor
+// ---------------------------------------------------------------------------
+// Visual magnification factor for Sun/Moon discs and relative eclipse offsets
+// in the ground view. Keeps discs readable at wide FOV while returning smoothly
+// to 1.0 (true angular size) when zoomed in (<= 9 deg FOV).
+inline float ComputeGroundBodyScale(float fovDeg, bool enabled) {
+    if (!enabled) return 1.0f;
+    constexpr float kRefFovDeg = 9.0f;
+    constexpr float kMaxScale  = 18.0f;
+    if (!(fovDeg > kRefFovDeg)) return 1.0f;
+    constexpr double kDeg = 3.14159265358979323846 / 180.0;
+    double clampedFov = fovDeg > 120.0f ? 120.0 : (double)fovDeg;
+    double tanHalf = std::tan(clampedFov * 0.5 * kDeg);
+    double tanRef  = std::tan(kRefFovDeg * 0.5 * kDeg);
+    float scale = (float)(tanHalf / tanRef);
+    if (scale < 1.0f) return 1.0f;
+    if (scale > kMaxScale) return kMaxScale;
+    return scale;
+}
+
+// Anchors the observer's horizontal camera orientation (azimuth/altitude) when
+// entering ground view, changing eclipse/observer, or explicitly recentring.
+// During playback the anchor stays fixed so the ground, trees, and mountains
+// never drift or rotate as simulation time advances; only the sky moves.
+struct GroundCameraAnchor {
+    bool   valid = false;
+    int    eclipseIndex = -1;
+    bool   bestSeat = true;
+    double observerLon = 0.0;
+    double observerLat = 0.0;
+    double baseAzDeg = 180.0;
+    double baseAltDeg = 30.0;
+};
+
+inline bool GroundAnchorNeedsReset(const GroundCameraAnchor& a,
+                                   int eclipseIndex, bool bestSeat,
+                                   double lon, double lat) {
+    return !a.valid || a.eclipseIndex != eclipseIndex || a.bestSeat != bestSeat ||
+           std::fabs(a.observerLon - lon) > 1e-4 ||
+           std::fabs(a.observerLat - lat) > 1e-4;
+}
+
+inline void ComputeGroundViewOrientation(const GroundCameraAnchor& anchor,
+                                         float lookYawDeg, float lookPitchDeg,
+                                         double& outViewAz, double& outViewAlt) {
+    outViewAz  = anchor.baseAzDeg + (double)lookYawDeg;
+    outViewAlt = anchor.baseAltDeg + (double)lookPitchDeg;
+    if (outViewAlt < -89.8) outViewAlt = -89.8;
+    if (outViewAlt >  89.8) outViewAlt =  89.8;
+}
+
 } // namespace sx
 
 #endif

@@ -2202,6 +2202,7 @@ void DrawEclipseContent(Renderer& renderer, Scene& scene, PanelState& ps) {
     if (ImGui::Button(UI(ps,"\u5730\u9762\u89c6\u89d2","Ground view"))) {
         ps.vpEclipseView = PanelState::EV_Ground;
         ps.groundLookYawDeg = ps.groundLookPitchDeg = 0.0f;
+        ps.groundResetAnchor = true;
         if (ps.mobileShell) ps.mobilePage = 0;
     }
     UpdateEclipseDemo(scene, ps);
@@ -2253,9 +2254,36 @@ void DrawMainMenuBar(Scene& scene, RenderOptions& ropt, PanelState& ps) {
         if (ImGui::MenuItem(UI(ps, "\u56de\u5230\u4eca\u5929", "Today")))  ResetClockToLiveNow(scene, ps);
         if (ImGui::MenuItem(UI(ps, "\u64ad\u653e/\u6682\u505c", "Play/Pause"))) scene.clock().playing = !scene.clock().playing;
         ImGui::Separator();
-        // Lets the Android layout be reviewed on the desktop build.
-        if (ImGui::MenuItem(UI(ps, "\u624b\u673a\u5e03\u5c40", "Phone layout"),
-                            nullptr, &ps.mobilePreview)) {}
+        // Switch to the mobile touch layout (can switch back via More / Settings).
+        {
+            bool isMobileMode = (ps.uiLayoutMode == LM_Mobile);
+            if (ImGui::MenuItem(UI(ps, "\u624b\u673a\u5e03\u5c40", "Phone layout"),
+                                nullptr, isMobileMode)) {
+                ps.uiLayoutMode = LM_Mobile;
+                ps.mobilePreview = true;
+            }
+        }
+        if (ImGui::BeginMenu(UI(ps, "\u5b57\u4f53\u5927\u5c0f", "Font size"))) {
+            struct Preset { const char* zh; const char* en; float scale; };
+            static const Preset kPresets[] = {
+                {"小 (12px)", "Small (12px)",   0.75f},
+                {"默认 (14px)", "Default (14px)", kDesktopFontScaleDefault},
+                {"中 (16px)", "Medium (16px)",  1.00f},
+                {"大 (18px)", "Large (18px)",   1.125f},
+            };
+            for (const Preset& pr : kPresets) {
+                bool sel = std::fabs(ps.desktopFontScale - pr.scale) < 0.02f;
+                if (ImGui::MenuItem(UI(ps, pr.zh, pr.en), nullptr, sel))
+                    ps.desktopFontScale = pr.scale;
+            }
+            ImGui::Separator();
+            char fmt[32];
+            std::snprintf(fmt, sizeof(fmt), "%.0f px", ps.desktopFontScale * 16.0f);
+            ImGui::SetNextItemWidth(S(150.0f));
+            ImGui::SliderFloat("##menu_desktop_font", &ps.desktopFontScale,
+                               kDesktopFontScaleMin, kDesktopFontScaleMax, fmt);
+            ImGui::EndMenu();
+        }
         if (ImGui::MenuItem(UI(ps, "\u9ec4\u5386(\u5b9c\u5fcc/\u795e\u715e)", "Almanac"),
                             nullptr, &ps.showAlmanac)) {}
         ImGui::EndMenu();
@@ -2522,6 +2550,19 @@ void DrawDisplaySettings(Scene& scene, RenderOptions& ropt, PanelState& ps) {
             if (sel) ImGui::SetItemDefaultFocus();
         }
         ImGui::EndCombo();
+    }
+    ImGui::Checkbox(UI(ps, "地面视角天体放大", "Magnify sky bodies"), &ps.groundMagnifyBodies);
+
+    if (!ps.mobileShell) {
+        ImGui::Spacing();
+        ImGui::TextDisabled("%s", UI(ps, "字体大小", "Font size"));
+        char fmt[32];
+        std::snprintf(fmt, sizeof(fmt), "%.0f px", ps.desktopFontScale * 16.0f);
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::SliderFloat("##desktop_font_scale", &ps.desktopFontScale,
+                           kDesktopFontScaleMin, kDesktopFontScaleMax, fmt);
+        if (ImGui::SmallButton(UI(ps, "恢复默认字号##dfs", "Reset font##dfs")))
+            ps.desktopFontScale = kDesktopFontScaleDefault;
     }
 }
 
@@ -3198,7 +3239,8 @@ static void DrawEclipsePills(Scene& scene, PanelState& ps, const EclipseEvent* e
             switch (p.action) {
                 case VP_ORBITAL:  ps.vpEclipseView = PanelState::EV_Orbital; break;
                 case VP_GROUND:   ps.vpEclipseView = PanelState::EV_Ground;
-                                  ps.groundLookYawDeg = ps.groundLookPitchDeg = 0.0f; break;
+                                  ps.groundLookYawDeg = ps.groundLookPitchDeg = 0.0f;
+                                  ps.groundResetAnchor = true; break;
                 case VP_GEOMETRY: ps.vpEclipseGeometry = !ps.vpEclipseGeometry; break;
                 case VP_LOCAL:    ps.groundBestSeat = false; break;
                 case VP_BEST:     ps.groundBestSeat = true;  break;
@@ -3235,6 +3277,8 @@ static void DrawEclipsePills(Scene& scene, PanelState& ps, const EclipseEvent* e
                 ps.groundScene = i;
             }
         }
+        ImGui::Separator();
+        ImGui::MenuItem(UI(ps, "天体放大", "Magnify bodies"), nullptr, &ps.groundMagnifyBodies);
         ImGui::EndPopup();
     }
     // Image() left the cursor past the content bounds; restoring it and
@@ -3694,10 +3738,16 @@ void LoadAppSettings(RenderOptions& ropt, PanelState& ps) {
         else if (key == "groundBestSeat") ps.groundBestSeat = parseBool(val, ps.groundBestSeat);
         else if (key == "groundFovDeg")      ps.groundFovDeg = parseFloat(val, ps.groundFovDeg);
         else if (key == "groundScene")       ps.groundScene = parseInt(val, ps.groundScene);
+        else if (key == "groundMagnifyBodies") ps.groundMagnifyBodies = parseBool(val, ps.groundMagnifyBodies);
         else if (key == "mobilePage")        ps.mobilePage = parseInt(val, ps.mobilePage);
         else if (key == "mobileSheetOpen")   ps.mobileSheetOpen = parseBool(val, ps.mobileSheetOpen);
-        else if (key == "mobilePreview")     ps.mobilePreview = parseBool(val, ps.mobilePreview);
+        else if (key == "uiLayoutMode")      ps.uiLayoutMode = parseInt(val, ps.uiLayoutMode);
+        else if (key == "mobilePreview") {
+            ps.mobilePreview = parseBool(val, ps.mobilePreview);
+            if (ps.uiLayoutMode == LM_Auto && ps.mobilePreview) ps.uiLayoutMode = LM_Mobile;
+        }
         else if (key == "fontScale")         ps.fontScale = parseFloat(val, ps.fontScale);
+        else if (key == "desktopFontScale")  ps.desktopFontScale = parseFloat(val, ps.desktopFontScale);
         else if (key == "showAlmanac")       ps.showAlmanac = parseBool(val, ps.showAlmanac);
         else if (key == "moonRealOrientation") ps.moonRealOrientation = parseBool(val, ps.moonRealOrientation);
     }
@@ -3711,8 +3761,12 @@ void LoadAppSettings(RenderOptions& ropt, PanelState& ps) {
     if (!std::isfinite(ps.groundFovDeg)) ps.groundFovDeg = 6.0f;
     ps.groundFovDeg = std::clamp(ps.groundFovDeg, 0.6f, 110.0f);
     ps.groundScene = ClampGroundScene(ps.groundScene);
+    ps.uiLayoutMode = ClampUiLayoutMode(ps.uiLayoutMode);
+    ps.mobilePreview = (ps.uiLayoutMode == LM_Mobile);
     if (!std::isfinite(ps.fontScale)) ps.fontScale = 1.0f;
     ps.fontScale = std::clamp(ps.fontScale, kFontScaleMin, kFontScaleMax);
+    if (!std::isfinite(ps.desktopFontScale)) ps.desktopFontScale = kDesktopFontScaleDefault;
+    ps.desktopFontScale = std::clamp(ps.desktopFontScale, kDesktopFontScaleMin, kDesktopFontScaleMax);
 }
 
 void SaveAppSettings(const RenderOptions& ropt, const PanelState& ps) {
@@ -3747,10 +3801,13 @@ void SaveAppSettings(const RenderOptions& ropt, const PanelState& ps) {
     out << "groundBestSeat=" << (ps.groundBestSeat ? 1 : 0) << "\n";
     out << "groundFovDeg=" << ps.groundFovDeg << "\n";
     out << "groundScene=" << ClampGroundScene(ps.groundScene) << "\n";
+    out << "groundMagnifyBodies=" << (ps.groundMagnifyBodies ? 1 : 0) << "\n";
     out << "mobilePage=" << ps.mobilePage << "\n";
     out << "mobileSheetOpen=" << (ps.mobileSheetOpen ? 1 : 0) << "\n";
-    out << "mobilePreview=" << (ps.mobilePreview ? 1 : 0) << "\n";
+    out << "uiLayoutMode=" << ClampUiLayoutMode(ps.uiLayoutMode) << "\n";
+    out << "mobilePreview=" << (ps.uiLayoutMode == LM_Mobile ? 1 : 0) << "\n";
     out << "fontScale=" << ps.fontScale << "\n";
+    out << "desktopFontScale=" << ps.desktopFontScale << "\n";
     out << "showAlmanac=" << (ps.showAlmanac ? 1 : 0) << "\n";
     out << "moonRealOrientation=" << (ps.moonRealOrientation ? 1 : 0) << "\n";
 }

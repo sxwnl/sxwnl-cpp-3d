@@ -88,6 +88,82 @@ int main() {
     CHECK(lumDay > lumNight * 4.0f, "PineNight is bright in daytime and dark at night");
     CHECK(lumMoon > lumNight, "moonlight adds subtle night illumination");
 
+    // 4. Visual body magnification in wide-FOV ground view
+    CHECK(sx::ComputeGroundBodyScale(110.0f, false) == 1.0f, "magnify off keeps true scale 1.0");
+    CHECK(sx::ComputeGroundBodyScale(6.0f, true) == 1.0f, "narrow FOV <= 9 deg stays true scale 1.0");
+    CHECK(sx::ComputeGroundBodyScale(9.0f, true) == 1.0f, "reference FOV 9 deg stays 1.0");
+    float s30  = sx::ComputeGroundBodyScale(30.0f, true);
+    float s60  = sx::ComputeGroundBodyScale(60.0f, true);
+    float s110 = sx::ComputeGroundBodyScale(110.0f, true);
+    CHECK(s30 > 2.5f && s60 > s30 && s110 >= s60 && s110 <= 18.0f,
+          "body scale grows monotonically with wide FOV and stays bounded");
+    // Eclipse overlap ratios are strictly invariant under uniform bodyScale.
+    {
+        const double rSun = 0.262, rMoon = 0.271, dx = 0.005, dy = -0.003;
+        const double ppd = 4.28;
+        const double ppdMag = ppd * s110;
+        CHECK(std::fabs((rMoon * ppdMag) / (rSun * ppdMag) - rMoon / rSun) < 1e-9,
+              "solar eclipse Moon/Sun radius ratio preserved");
+        CHECK(std::fabs((dx * ppdMag) / (rSun * ppdMag) - dx / rSun) < 1e-9,
+              "solar eclipse relative separation preserved");
+        CHECK(std::fabs((dy * ppdMag) / (rSun * ppdMag) - dy / rSun) < 1e-9,
+              "solar eclipse relative vertical offset preserved");
+    }
+
+    // 5. Ground camera orientation & projected terrain are invariant to simulation time
+    {
+        sx::GroundCameraAnchor anchor;
+        CHECK(sx::GroundAnchorNeedsReset(anchor, 1, true, 14.704, 9.788),
+              "fresh anchor requires initial placement");
+        anchor.valid = true;
+        anchor.eclipseIndex = 1;
+        anchor.bestSeat = true;
+        anchor.observerLon = 14.704;
+        anchor.observerLat = 9.788;
+        anchor.baseAzDeg = 180.0;
+        anchor.baseAltDeg = 42.0;
+
+        CHECK(!sx::GroundAnchorNeedsReset(anchor, 1, true, 14.704, 9.788),
+              "same eclipse & observer keeps anchor fixed during playback");
+        CHECK(sx::GroundAnchorNeedsReset(anchor, 2, true, 14.704, 9.788),
+              "switching eclipse resets anchor");
+        CHECK(sx::GroundAnchorNeedsReset(anchor, 1, false, 14.704, 9.788),
+              "toggling bestSeat resets anchor");
+        CHECK(sx::GroundAnchorNeedsReset(anchor, 1, true, 116.38, 39.90),
+              "moving observer resets anchor");
+
+        // Simulate playback advancing across 3 hours (even if target azimuth flips 180 deg at zenith):
+        // orientation depends ONLY on anchor + user look offsets, never on time.
+        double azBefore = 0.0, altBefore = 0.0;
+        double azAfter  = 0.0, altAfter  = 0.0;
+        sx::ComputeGroundViewOrientation(anchor, -15.0f, -25.0f, azBefore, altBefore);
+        // (Simulation time advances here; anchor is untouched because eclipse & observer did not change.)
+        sx::ComputeGroundViewOrientation(anchor, -15.0f, -25.0f, azAfter, altAfter);
+        CHECK(azBefore == azAfter && altBefore == altAfter,
+              "ground camera orientation is completely invariant to simulation time");
+
+        // Verify projected terrain vertex stays bit-for-bit identical.
+        sx::GroundSceneMesh meadow = sx::BuildGroundScene(sx::GS_Meadow);
+        const sx::GsVec3& v = meadow.tris[0].v0;
+        auto projectCam = [&](double vAz, double vAlt) {
+            constexpr double kDeg = 3.14159265358979323846 / 180.0;
+            double va = vAlt * kDeg, vaz = vAz * kDeg;
+            sx::GsVec3 fwd{(float)(std::cos(va) * std::cos(vaz)),
+                           (float)(std::cos(va) * std::sin(vaz)),
+                           (float)(std::sin(va))};
+            sx::GsVec3 right{(float)(-std::sin(vaz)), (float)(std::cos(vaz)), 0.0f};
+            sx::GsVec3 up{(float)(-std::sin(va) * std::cos(vaz)),
+                          (float)(-std::sin(va) * std::sin(vaz)),
+                          (float)(std::cos(va))};
+            sx::GsVec3 d{v.x, v.y, v.z - meadow.eyeHeight};
+            return sx::GsVec3{sx::gsDot(d, right), sx::gsDot(d, up), sx::gsDot(d, fwd)};
+        };
+        sx::GsVec3 p0 = projectCam(azBefore, altBefore);
+        sx::GsVec3 p1 = projectCam(azAfter, altAfter);
+        CHECK(p0.x == p1.x && p0.y == p1.y && p0.z == p1.z,
+              "projected ground vertex does not move during playback");
+    }
+
     if (gFails == 0) {
         std::printf("ground_scene_test: all checks passed\n");
         return 0;

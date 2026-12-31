@@ -692,7 +692,7 @@ int main() {
                                                  : "SXWNL Calendar - 3D Solar System");
 
 #ifdef __EMSCRIPTEN__
-        bool useMobileShell = ps.mobilePreview || wasmPhoneViewport;
+        bool useMobileShell = sx::ResolveUseMobileShell(ps.uiLayoutMode, wasmPhoneViewport);
         // Pinch goes to the 3-D camera on the solar-system page, and to text
         // size everywhere else - same split as Android's drawFrame(). The
         // desktop shell has no pages, and a tablet or touch laptop lands on
@@ -715,12 +715,12 @@ int main() {
         g_pinchZoom = 1.0f;
         g_panX = g_panY = 0.0f;
 #else
-        bool useMobileShell = ps.mobilePreview;
+        bool useMobileShell = sx::ResolveUseMobileShell(ps.uiLayoutMode, false);
 #endif
 
-        // Text size is a user setting on both shells; Android drives it with a
-        // pinch, here it is the slider on the settings page of the phone layout.
-        ImGui::GetStyle().FontScaleMain = ps.fontScale;
+        // Apply shell-specific text scale so desktop font size stays compact
+        // and adjustable without disturbing mobile fontScale or nav bar sizing.
+        ImGui::GetStyle().FontScaleMain = useMobileShell ? ps.fontScale : ps.desktopFontScale;
 
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();

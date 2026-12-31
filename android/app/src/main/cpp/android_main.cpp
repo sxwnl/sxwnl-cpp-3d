@@ -795,8 +795,9 @@ void drawFrame(android_app* app, Engine& e) {
     // the 3-D camera - spreading flies closer, a two-finger drag pans. On every
     // other page there is no camera to drive, so the same gesture resizes the
     // text instead, which is the one thing a reader wants to change on a phone.
-    const bool cameraPage = (e.panelState.mobilePage == 0);
-    e.panelState.mobileShell = true;
+    const bool useMobileShell = sx::ResolveUseMobileShell(e.panelState.uiLayoutMode, true);
+    const bool cameraPage = !useMobileShell || (e.panelState.mobilePage == 0);
+    e.panelState.mobileShell = useMobileShell;
     if (cameraPage) {
         if (g_pendingPinchZoom != 1.0f) {
             if (sx::GroundEclipseViewActive(e.panelState))
@@ -822,7 +823,9 @@ void drawFrame(android_app* app, Engine& e) {
         static_cast<float>(g_insetTop.load(std::memory_order_relaxed)),
         static_cast<float>(g_insetRight.load(std::memory_order_relaxed)),
         static_cast<float>(g_insetBottom.load(std::memory_order_relaxed)));
-    ImGui::GetStyle().FontScaleMain = e.panelState.fontScale;
+    ImGui::GetStyle().FontScaleMain = useMobileShell
+                                    ? e.panelState.fontScale
+                                    : e.panelState.desktopFontScale;
 
     // Feed anything the IME committed since the last frame, before NewFrame
     // latches the input queue.
@@ -831,7 +834,15 @@ void drawFrame(android_app* app, Engine& e) {
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplAndroid_NewFrame();
     ImGui::NewFrame();
-    sx::DrawMobileUI(e.renderer, e.scene, e.camera, e.renderOptions, e.panelState);
+    if (useMobileShell) {
+        sx::DrawMobileUI(e.renderer, e.scene, e.camera, e.renderOptions, e.panelState);
+    } else {
+        sx::DrawMainMenuBar(e.scene, e.renderOptions, e.panelState);
+        sx::DrawSidebar(e.scene, e.renderOptions, e.panelState, e.camera);
+        sx::DrawViewportPanel(e.renderer, e.scene, e.camera, e.renderOptions, e.panelState);
+        sx::DrawToolsPanel(e.renderer, e.scene, e.panelState);
+        sx::DrawPanelSplitters(e.panelState);
+    }
     ImGui::Render();
 
     // Follow the focused text field. This has to be edge-triggered: calling
