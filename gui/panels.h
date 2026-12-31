@@ -9,6 +9,7 @@
 #include "camera.h"
 #include "renderer.h"
 #include "scene.h"
+#include "ground_scene.h"
 #include "imgui.h"
 #include <cmath>
 #include "../eph/astro_events.h"
@@ -243,6 +244,8 @@ struct PanelState {
     float groundFovDeg = 6.0f;
     float groundLookYawDeg = 0.0f;
     float groundLookPitchDeg = 0.0f;
+    // Active procedural ground scene (GS_Blank .. GS_PineNight). Default: 草地远山.
+    int   groundScene = GS_Meadow;
 };
 
 // Top menu bar (call before any window so it sits above the dockspace).

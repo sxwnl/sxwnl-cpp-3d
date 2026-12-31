@@ -1,4 +1,5 @@
 #include "ground_view.h"
+#include "ground_scene.h"
 
 #include <algorithm>
 #include <cmath>
@@ -219,22 +220,210 @@ void drawStars(ImDrawList* dl, const SkyProjection& proj, ImVec2 p0, ImVec2 p1,
     }
 }
 
-// Ground, horizon and compass. The horizon is what makes the view a place
-// rather than a diagram: it says how high the Sun is and which way you face.
-void drawGround(ImDrawList* dl, const SkyProjection& proj, const PanelState& ps,
-                ImVec2 p0, ImVec2 p1, float light) {
-    float hy = proj.horizonY();
+// ---------------------------------------------------------------------------
+//  Procedural 3-D ground scenes, clouds, and horizon compass
+// ---------------------------------------------------------------------------
+const GroundSceneMesh& cachedGroundScene(int sceneId) {
+    sceneId = ClampGroundScene(sceneId);
+    static int cachedId = -1;
+    static GroundSceneMesh cachedMesh;
+    if (cachedId != sceneId) {
+        cachedMesh = BuildGroundScene(sceneId);
+        cachedId = sceneId;
+    }
+    return cachedMesh;
+}
+
+// Soft elliptical cloud puff built with a centre vertex and transparent rim so
+// clouds blend smoothly into the sky without hard circular edges.
+void addSoftCloudPuff(ImDrawList* dl, ImVec2 c, float rx, float ry,
+                      ImU32 centerCol, ImU32 edgeCol, int seg = 20) {
+    if (rx < 1.0f || ry < 1.0f) return;
+    const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
+    dl->PrimReserve(seg * 3, seg + 2);
+    unsigned int base = dl->_VtxCurrentIdx;
+    dl->PrimWriteVtx(c, uv, centerCol);
+    const float TAU = 6.28318530718f;
+    for (int i = 0; i <= seg; ++i) {
+        float a = TAU * (float)i / (float)seg;
+        dl->PrimWriteVtx(ImVec2(c.x + std::cos(a) * rx, c.y + std::sin(a) * ry), uv, edgeCol);
+    }
+    for (int i = 0; i < seg; ++i) {
+        dl->PrimWriteIdx((ImDrawIdx)base);
+        dl->PrimWriteIdx((ImDrawIdx)(base + 1 + i));
+        dl->PrimWriteIdx((ImDrawIdx)(base + 2 + i));
+    }
+}
+
+void drawGroundClouds(ImDrawList* dl, const SkyProjection& proj,
+                      const GroundSceneMesh& mesh, const GroundLighting& L,
+                      ImVec2 p0, ImVec2 p1) {
+    if (mesh.clouds.empty()) return;
+    const float ppd = proj.pxPerDeg();
+    // Fade clouds slightly in deep night so stars remain prominent, while keeping
+    // faint moonlit/twilight structure visible.
+    const float visScale = 0.30f + 0.70f * gsClamp01(L.dayFactor + L.twilightFactor * 0.7f + L.moonFactor * 0.4f);
+
+    for (const CloudCluster& cl : mesh.clouds) {
+        double dAz = cl.azDeg - proj.viewAz;
+        while (dAz < -180.0) dAz += 360.0;
+        while (dAz >  180.0) dAz -= 360.0;
+        if (std::fabs(dAz) > 85.0) continue;
+
+        for (const CloudPuff& pf : cl.puffs) {
+            double az = cl.azDeg + pf.azOffsetDeg;
+            double alt = cl.altDeg + pf.altOffsetDeg;
+            if (alt < 0.5) continue;
+            ImVec2 c = proj.project(az, alt);
+            float rx = pf.rxDeg * ppd;
+            float ry = pf.ryDeg * ppd;
+            if (c.x + rx < p0.x || c.x - rx > p1.x || c.y + ry < p0.y || c.y - ry > p1.y) continue;
+            GsColor col = gsMix(L.cloudLit, L.cloudShadow, pf.shade);
+            float alpha = clamp01f(cl.opacity * visScale * 0.85f);
+            ImU32 cInner = toCol(RGB{col.r, col.g, col.b}, alpha);
+            ImU32 cOuter = toCol(RGB{col.r, col.g, col.b}, 0.0f);
+            addSoftCloudPuff(dl, c, rx, ry, cInner, cOuter, 18);
+        }
+    }
+}
+
+struct ProjectedTri {
+    ImVec2  p0, p1, p2;
+    ImU32   col;
+    float   depth;
+    uint8_t layer;
+};
+
+void drawGroundSceneMesh(ImDrawList* dl, const SkyProjection& proj,
+                         const GroundSceneMesh& mesh, const GroundLighting& L,
+                         ImVec2 p0, ImVec2 p1) {
+    // Paint a solid horizon-to-bottom ground base first so even at extreme FOV
+    // or grazing angles there is never a 1-pixel sky seam under the mesh.
+    const float hy = proj.horizonY();
     if (hy < p1.y) {
         float top = std::max(hy, p0.y);
-        RGB near_{0.085f, 0.080f, 0.075f}, far_{0.030f, 0.032f, 0.040f};
-        near_ = mix(RGB{0.020f, 0.022f, 0.030f}, near_, clamp01f(light + 0.15f));
-        far_  = mix(RGB{0.012f, 0.014f, 0.022f}, far_,  clamp01f(light + 0.15f));
+        GsColor nearBase = (mesh.id == GS_Blank)     ? GsColor{0.25f, 0.27f, 0.30f}
+                         : (mesh.id == GS_PineNight) ? GsColor{0.18f, 0.22f, 0.14f}
+                                                     : GsColor{0.24f, 0.36f, 0.17f};
+        GroundTri sampleNear{};
+        sampleNear.normal = {0.0f, 0.0f, 1.0f};
+        sampleNear.albedo = nearBase;
+        sampleNear.dist = 35.0f;
+        sampleNear.layer = GL_Terrain;
+        GsColor nearLit = ShadeGroundTri(sampleNear, L);
+
+        GroundTri sampleFar = sampleNear;
+        sampleFar.dist = 420.0f;
+        GsColor farLit = ShadeGroundTri(sampleFar, L);
+
         dl->AddRectFilledMultiColor(ImVec2(p0.x, top), ImVec2(p1.x, p1.y),
-                                    toCol(far_), toCol(far_), toCol(near_), toCol(near_));
+                                    toCol(RGB{farLit.r, farLit.g, farLit.b}),
+                                    toCol(RGB{farLit.r, farLit.g, farLit.b}),
+                                    toCol(RGB{nearLit.r, nearLit.g, nearLit.b}),
+                                    toCol(RGB{nearLit.r, nearLit.g, nearLit.b}));
     }
+
+    // Camera basis matching SkyProjection::project exactly.
+    const double va  = deg2rad(proj.viewAlt);
+    const double vaz = deg2rad(proj.viewAz);
+    const GsVec3 fwd{(float)(std::cos(va) * std::cos(vaz)),
+                     (float)(std::cos(va) * std::sin(vaz)),
+                     (float)(std::sin(va))};
+    const GsVec3 right{(float)(-std::sin(vaz)), (float)(std::cos(vaz)), 0.0f};
+    const GsVec3 up{(float)(-std::sin(va) * std::cos(vaz)),
+                    (float)(-std::sin(va) * std::sin(vaz)),
+                    (float)(std::cos(va))};
+
+    const float zNear = 0.35f;
+    const float eyeZ = mesh.eyeHeight;
+    const float margin = 64.0f;
+
+    static std::vector<ProjectedTri> visible;
+    visible.clear();
+    visible.reserve(1024);
+
+    auto toCam = [&](const GsVec3& w) -> GsVec3 {
+        GsVec3 d{w.x, w.y, w.z - eyeZ};
+        return {gsDot(d, right), gsDot(d, up), gsDot(d, fwd)};
+    };
+    auto toScreen = [&](const GsVec3& c) -> ImVec2 {
+        float invZ = proj.k / c.z;
+        return ImVec2(proj.centre.x + c.x * invZ, proj.centre.y - c.y * invZ);
+    };
+
+    for (const GroundTri& tri : mesh.tris) {
+        GsVec3 c[3] = {toCam(tri.v0), toCam(tri.v1), toCam(tri.v2)};
+        // Sutherland-Hodgman near-plane clip against cz >= zNear.
+        GsVec3 poly[4];
+        int nOut = 0;
+        for (int i = 0; i < 3; ++i) {
+            const GsVec3& a = c[i];
+            const GsVec3& b = c[(i + 1) % 3];
+            bool inA = a.z >= zNear;
+            bool inB = b.z >= zNear;
+            if (inA) poly[nOut++] = a;
+            if (inA != inB) {
+                float t = (zNear - a.z) / (b.z - a.z);
+                poly[nOut++] = {a.x + (b.x - a.x) * t,
+                                a.y + (b.y - a.y) * t,
+                                zNear};
+            }
+        }
+        if (nOut < 3) continue;
+
+        GsColor shaded = ShadeGroundTri(tri, L);
+        ImU32 col = toCol(RGB{shaded.r, shaded.g, shaded.b});
+
+        for (int t = 1; t < nOut - 1; ++t) {
+            ImVec2 s0 = toScreen(poly[0]);
+            ImVec2 s1 = toScreen(poly[t]);
+            ImVec2 s2 = toScreen(poly[t + 1]);
+            float minX = std::min({s0.x, s1.x, s2.x});
+            float maxX = std::max({s0.x, s1.x, s2.x});
+            float minY = std::min({s0.y, s1.y, s2.y});
+            float maxY = std::max({s0.y, s1.y, s2.y});
+            if (maxX < p0.x - margin || minX > p1.x + margin ||
+                maxY < p0.y - margin || minY > p1.y + margin) continue;
+            float avgDepth = (poly[0].z + poly[t].z + poly[t + 1].z) * (1.0f / 3.0f);
+            visible.push_back({s0, s1, s2, col, avgDepth, tri.layer});
+        }
+    }
+
+    if (visible.empty()) return;
+
+    std::sort(visible.begin(), visible.end(), [](const ProjectedTri& a, const ProjectedTri& b) {
+        if (a.layer != b.layer) return a.layer < b.layer;
+        return a.depth > b.depth;
+    });
+
+    // Batch-write sorted triangles in chunks well within 16-bit ImDrawIdx limits.
+    const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
+    const size_t kChunkTris = 4096;
+    for (size_t off = 0; off < visible.size(); off += kChunkTris) {
+        size_t n = std::min(kChunkTris, visible.size() - off);
+        dl->PrimReserve((int)(n * 3), (int)(n * 3));
+        unsigned int base = dl->_VtxCurrentIdx;
+        for (size_t i = 0; i < n; ++i) {
+            const ProjectedTri& pt = visible[off + i];
+            dl->PrimWriteVtx(pt.p0, uv, pt.col);
+            dl->PrimWriteVtx(pt.p1, uv, pt.col);
+            dl->PrimWriteVtx(pt.p2, uv, pt.col);
+            ImDrawIdx idx = (ImDrawIdx)(base + i * 3);
+            dl->PrimWriteIdx(idx);
+            dl->PrimWriteIdx((ImDrawIdx)(idx + 1));
+            dl->PrimWriteIdx((ImDrawIdx)(idx + 2));
+        }
+    }
+}
+
+void drawHorizonCompass(ImDrawList* dl, const SkyProjection& proj, const PanelState& ps,
+                        ImVec2 p0, ImVec2 p1, bool drawHorizonLine) {
+    float hy = proj.horizonY();
     if (hy < p0.y || hy > p1.y) return;
 
-    dl->AddLine(ImVec2(p0.x, hy), ImVec2(p1.x, hy), IM_COL32(140, 150, 170, 90), 1.0f);
+    if (drawHorizonLine) {
+        dl->AddLine(ImVec2(p0.x, hy), ImVec2(p1.x, hy), IM_COL32(140, 150, 170, 90), 1.0f);
+    }
     // Compass ticks along the horizon.
     for (int a = 0; a < 360; a += 15) {
         float x = proj.azimuthX(a);
@@ -246,13 +435,16 @@ void drawGround(ImDrawList* dl, const SkyProjection& proj, const PanelState& ps,
         if (std::fabs(d) > 88.0) continue;
         bool cardinal = (a % 90) == 0;
         float len = cardinal ? UiS(9.0f) : UiS(4.5f);
-        dl->AddLine(ImVec2(x, hy), ImVec2(x, hy - len), IM_COL32(170, 190, 215, cardinal ? 165 : 90), 1.0f);
+        dl->AddLine(ImVec2(x, hy), ImVec2(x, hy - len), IM_COL32(190, 210, 232, cardinal ? 185 : 105), 1.0f);
         if (cardinal) {
-            const char* zh[] = {"北", "东", "南", "西"}; // 北 东 南 西
+            const char* zh[] = {"北", "东", "南", "西"};
             const char* en[] = {"N", "E", "S", "W"};
             const char* s = ps.useChinese ? zh[a / 90] : en[a / 90];
             ImVec2 ts = ImGui::CalcTextSize(s);
-            dl->AddText(ImVec2(x - ts.x * 0.5f, hy + UiS(3.0f)), IM_COL32(186, 206, 232, 190), s);
+            ImVec2 tp(x - ts.x * 0.5f, hy + UiS(3.0f));
+            // Subtle shadow keeps cardinal letters readable over bright snow or meadow.
+            dl->AddText(ImVec2(tp.x + 1.0f, tp.y + 1.0f), IM_COL32(6, 10, 18, 175), s);
+            dl->AddText(tp, IM_COL32(215, 230, 248, 225), s);
         }
     }
 }
@@ -565,14 +757,31 @@ bool DrawGroundEclipseView(Scene& scene, PanelState& ps, const EclipseEvent& e,
     float starVis = clamp01f(1.0f - skyLight * 2.4f);
     drawStars(dl, proj, p0, p1, starVis);
 
+    // ---- Procedural ground scene & clouds ----------------------------------
+    const GroundSceneMesh& gMesh = cachedGroundScene(ps.groundScene);
+    const GroundLighting gLight = ComputeGroundLighting(
+        sky.sun.altitudeDeg, sky.sun.azimuthDeg, light,
+        sky.moon.altitudeDeg, sky.moon.azimuthDeg,
+        (float)sky.moonIllum, solar ? 0.0f : (float)sky.umbralMagnitude);
+
+    // Clouds sit in the upper sky behind mountains and behind celestial bodies.
+    drawGroundClouds(dl, proj, gMesh, gLight, p0, p1);
+    drawGroundSceneMesh(dl, proj, gMesh, gLight, p0, p1);
+
     // ---- The bodies --------------------------------------------------------
+    // Clipped at the mathematical horizon so the ground occludes anything below
+    // the horizon, while above-horizon Sun, Moon, and corona are never wrongly
+    // blocked by procedural clouds, mountains, or trees.
     const bool targetUp = target.altitudeDeg > -target.radiusDeg;
-    if (targetUp) {
+    const float hy = proj.horizonY();
+    if (targetUp && hy > p0.y) {
+        dl->PushClipRect(p0, ImVec2(p1.x, std::min(p1.y, hy)), true);
         ImVec2 tp = proj.project(target.azimuthDeg, target.altitudeDeg);
         if (solar) drawSolarSky(dl, sky, proj, tp);
         else       drawLunarSky(dl, sky, proj, tp);
+        dl->PopClipRect();
     }
-    drawGround(dl, proj, ps, p0, p1, skyLight);
+    drawHorizonCompass(dl, proj, ps, p0, p1, gMesh.id == GS_Blank);
     dl->PopClipRect();
 
     // ---- Readout -----------------------------------------------------------

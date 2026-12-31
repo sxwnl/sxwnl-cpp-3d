@@ -2507,6 +2507,22 @@ void DrawDisplaySettings(Scene& scene, RenderOptions& ropt, PanelState& ps) {
     ImGui::SetNextItemWidth(-FLT_MIN);
     ImGui::SliderFloat("##planet_size", &sc.sizeScale, 0.05f, 2.2f, "%.2f");
     // Background is now a real starfield; color control removed.
+
+    ImGui::Spacing();
+    ImGui::TextDisabled("%s", UI(ps, "地面场景", "Ground scene"));
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ps.groundScene = ClampGroundScene(ps.groundScene);
+    const char* curScene = ps.useChinese ? GroundSceneNameZh(ps.groundScene)
+                                         : GroundSceneNameEn(ps.groundScene);
+    if (ImGui::BeginCombo("##ground_scene_combo", curScene)) {
+        for (int i = 0; i < GS_Count; ++i) {
+            const char* name = ps.useChinese ? GroundSceneNameZh(i) : GroundSceneNameEn(i);
+            bool sel = (ps.groundScene == i);
+            if (ImGui::Selectable(name, sel)) ps.groundScene = i;
+            if (sel) ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
 }
 
 void DrawSelectedBodyInfo(Scene& scene, PanelState& ps, gx::OrbitCamera& cam) {
@@ -3076,8 +3092,18 @@ struct VpPill {
 };
 enum {
     VP_ORBITAL = 0, VP_GROUND, VP_GEOMETRY, VP_LOCAL, VP_BEST,
-    VP_PLAY, VP_FROM_C1, VP_EXIT
+    VP_SCENE, VP_PLAY, VP_FROM_C1, VP_EXIT
 };
+static const char* GroundScenePillLabel(const PanelState& ps) {
+    static const char* zh[GS_Count] = {
+        "场景:空白大地", "场景:草地远山", "场景:森林雪山", "场景:夜景松林"
+    };
+    static const char* en[GS_Count] = {
+        "Scene: Blank", "Scene: Meadow", "Scene: Alpine", "Scene: Pine"
+    };
+    int id = ClampGroundScene(ps.groundScene);
+    return ps.useChinese ? zh[id] : en[id];
+}
 } // namespace
 
 static float LayoutEclipsePills(const Scene& scene, const PanelState& ps,
@@ -3098,6 +3124,7 @@ static float LayoutEclipsePills(const Scene& scene, const PanelState& ps,
         out.push_back({UI(ps, "本地观测", "Local"), !ps.groundBestSeat, VP_LOCAL});
         out.push_back({UI(ps, "最佳观测点", "Best seat"),
                        ps.groundBestSeat, VP_BEST});
+        out.push_back({GroundScenePillLabel(ps), false, VP_SCENE});
     }
     out.push_back({scene.clock().playing ? UI(ps, "暂停", "Pause")
                                          : UI(ps, "播放", "Play"),
@@ -3175,6 +3202,7 @@ static void DrawEclipsePills(Scene& scene, PanelState& ps, const EclipseEvent* e
                 case VP_GEOMETRY: ps.vpEclipseGeometry = !ps.vpEclipseGeometry; break;
                 case VP_LOCAL:    ps.groundBestSeat = false; break;
                 case VP_BEST:     ps.groundBestSeat = true;  break;
+                case VP_SCENE:    ImGui::OpenPopup("##vp_ground_scene_popup"); break;
                 case VP_PLAY:
                     scene.clock().playing = !scene.clock().playing;
                     if (scene.clock().playing) UpdateEclipseDemo(scene, ps);
@@ -3198,6 +3226,17 @@ static void DrawEclipsePills(Scene& scene, PanelState& ps, const EclipseEvent* e
         ImGui::PopStyleColor(3);
     }
     ImGui::PopStyleVar();
+    if (ImGui::BeginPopup("##vp_ground_scene_popup")) {
+        ps.groundScene = ClampGroundScene(ps.groundScene);
+        for (int i = 0; i < GS_Count; ++i) {
+            const char* name = ps.useChinese ? GroundSceneNameZh(i) : GroundSceneNameEn(i);
+            bool selected = (ps.groundScene == i);
+            if (ImGui::MenuItem(name, nullptr, selected)) {
+                ps.groundScene = i;
+            }
+        }
+        ImGui::EndPopup();
+    }
     // Image() left the cursor past the content bounds; restoring it and
     // submitting nothing is what ImGui complains about at End(), so a zero-size
     // item settles the bookkeeping.
@@ -3654,6 +3693,7 @@ void LoadAppSettings(RenderOptions& ropt, PanelState& ps) {
         else if (key == "vpEclipseGeometry") ps.vpEclipseGeometry = parseBool(val, ps.vpEclipseGeometry);
         else if (key == "groundBestSeat") ps.groundBestSeat = parseBool(val, ps.groundBestSeat);
         else if (key == "groundFovDeg")      ps.groundFovDeg = parseFloat(val, ps.groundFovDeg);
+        else if (key == "groundScene")       ps.groundScene = parseInt(val, ps.groundScene);
         else if (key == "mobilePage")        ps.mobilePage = parseInt(val, ps.mobilePage);
         else if (key == "mobileSheetOpen")   ps.mobileSheetOpen = parseBool(val, ps.mobileSheetOpen);
         else if (key == "mobilePreview")     ps.mobilePreview = parseBool(val, ps.mobilePreview);
@@ -3670,6 +3710,7 @@ void LoadAppSettings(RenderOptions& ropt, PanelState& ps) {
     ps.eclipseViewMode = std::clamp(ps.eclipseViewMode, 0, 1);
     if (!std::isfinite(ps.groundFovDeg)) ps.groundFovDeg = 6.0f;
     ps.groundFovDeg = std::clamp(ps.groundFovDeg, 0.6f, 110.0f);
+    ps.groundScene = ClampGroundScene(ps.groundScene);
     if (!std::isfinite(ps.fontScale)) ps.fontScale = 1.0f;
     ps.fontScale = std::clamp(ps.fontScale, kFontScaleMin, kFontScaleMax);
 }
@@ -3705,6 +3746,7 @@ void SaveAppSettings(const RenderOptions& ropt, const PanelState& ps) {
     out << "vpEclipseGeometry=" << (ps.vpEclipseGeometry ? 1 : 0) << "\n";
     out << "groundBestSeat=" << (ps.groundBestSeat ? 1 : 0) << "\n";
     out << "groundFovDeg=" << ps.groundFovDeg << "\n";
+    out << "groundScene=" << ClampGroundScene(ps.groundScene) << "\n";
     out << "mobilePage=" << ps.mobilePage << "\n";
     out << "mobileSheetOpen=" << (ps.mobileSheetOpen ? 1 : 0) << "\n";
     out << "mobilePreview=" << (ps.mobilePreview ? 1 : 0) << "\n";
