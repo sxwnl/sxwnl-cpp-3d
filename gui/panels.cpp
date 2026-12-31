@@ -1,6 +1,7 @@
 #include "panels.h"
 #include "ground_view.h"
 #include "sky_atlas.h"
+#include "star_selection.h"
 #include "sky_data.h"
 #include "star_catalog.h"
 #include "playback_policy.h"
@@ -16,6 +17,7 @@
 #include <vector>
 
 #include "imgui.h"
+#include "imgui_internal.h"
 
 #include "../lunar/lunar.h"
 #include "../lunar/lunar_ob.h"
@@ -30,6 +32,7 @@ namespace sx {
 static void DrawStarInfoCard(PanelState& ps, ImVec2 origin, float w, float h);
 static int PickStar3D(const Scene& scene, const PanelState& ps, const Renderer& renderer, ImVec2 origin, float w, float h, ImVec2 mouse);
 static void DrawConstellationNames3D(const Scene& scene, const PanelState& ps, const Renderer& renderer, ImVec2 origin, float w, float h);
+static void DrawSelectedStar3D(const Scene& scene, const PanelState& ps, const Renderer& renderer, ImVec2 origin, float w, float h);
 
 static const double kPI  = 3.14159265358979323846;
 static const double kJ2K = 2451545.0;
@@ -3608,6 +3611,7 @@ void DrawViewportContent(Renderer& renderer, Scene& scene, gx::OrbitCamera& cam,
 
     DrawConstellationNames3D(scene, ps, renderer, origin, (float)w, (float)h);
     DrawStarInfoCard(ps, origin, (float)w, (float)h);
+    DrawSelectedStar3D(scene, ps, renderer, origin, (float)w, (float)h);
 
     // Body labels and viewport overlays.
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -3698,6 +3702,19 @@ static void DrawConstellationNames3D(const Scene& scene, const PanelState& ps, c
     }
 }
 
+static bool ProjectStar3D(const Scene& scene, const Renderer& renderer, const double P[9],
+                          const CatalogStar& st, float w, float h, float& sx, float& sy) {
+    double e[3];
+    applyPrecession(P, st.dir, e);
+    double nn = std::sqrt(e[0]*e[0] + e[1]*e[1] + e[2]*e[2]);
+    double ra = std::atan2(e[1], e[0]);
+    double de = std::asin(std::clamp(e[2] / nn, -1.0, 1.0));
+    float wv[3];
+    equatorialDateToWorld(ra, de, scene.clock().jd, wv);
+    return gx::projectToScreen(renderer.viewProj(), gx::Vec3{wv[0]*800.0f, wv[1]*800.0f, wv[2]*800.0f},
+                               w, h, sx, sy);
+}
+
 static int PickStar3D(const Scene& scene, const PanelState& ps, const Renderer& renderer,
                       ImVec2 origin, float w, float h, ImVec2 mouse) {
     if (!ps.realStars) return -1;
@@ -3705,27 +3722,38 @@ static int PickStar3D(const Scene& scene, const PanelState& ps, const Renderer& 
     int n = std::min((int)cat.size(), hipparcosCountToMag(6.5f));
     double P[9];
     precessionMatrixJ2000ToDate(scene.clock().jd, P);
-    float best = 12.0f;
+    const float radius = StarPickRadius();
+    float best = FLT_MAX;
     int bestIdx = -1;
     for (int i = 0; i < n; ++i) {
         const CatalogStar& st = cat[(size_t)i];
-        double e[3];
-        applyPrecession(P, st.dir, e);
-        double nn = std::sqrt(e[0]*e[0] + e[1]*e[1] + e[2]*e[2]);
-        double ra = std::atan2(e[1], e[0]);
-        double de = std::asin(std::clamp(e[2] / nn, -1.0, 1.0));
-        float wv[3];
-        equatorialDateToWorld(ra, de, scene.clock().jd, wv);
         float sx, sy;
-        if (!gx::projectToScreen(renderer.viewProj(), gx::Vec3{wv[0]*800.0f, wv[1]*800.0f, wv[2]*800.0f},
-                                 w, h, sx, sy)) continue;
+        if (!ProjectStar3D(scene, renderer, P, st, w, h, sx, sy)) continue;
         float dx = origin.x + sx - mouse.x, dy = origin.y + sy - mouse.y;
         float d = std::sqrt(dx*dx + dy*dy);
+        if (d >= radius) continue;
         // Prefer brighter stars when distances are similar.
         d += st.mag * 0.15f;
         if (d < best) { best = d; bestIdx = i; }
     }
     return bestIdx;
+}
+
+static void DrawSelectedStar3D(const Scene& scene, const PanelState& ps, const Renderer& renderer,
+                               ImVec2 origin, float w, float h) {
+    if (!ps.realStars || ps.selectedStar < 0) return;
+    const auto& cat = hipparcosStars();
+    if ((size_t)ps.selectedStar >= cat.size()) return;
+    const CatalogStar& st = cat[(size_t)ps.selectedStar];
+    double P[9];
+    precessionMatrixJ2000ToDate(scene.clock().jd, P);
+    float sx, sy;
+    if (!ProjectStar3D(scene, renderer, P, st, w, h, sx, sy)) return;
+    if (sx < 0 || sy < 0 || sx > w || sy > h) return;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->PushClipRect(origin, ImVec2(origin.x + w, origin.y + h), true);
+    DrawStarSelectionRing(dl, ImVec2(origin.x + sx, origin.y + sy), UiS(4.3f));
+    dl->PopClipRect();
 }
 
 static void DrawStarInfoCard(PanelState& ps, ImVec2 origin, float w, float h) {
@@ -3740,7 +3768,17 @@ static void DrawStarInfoCard(PanelState& ps, ImVec2 origin, float w, float h) {
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                              ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize |
                              ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
-    if (ImGui::Begin("##star_info_card", nullptr, flags)) {
+    ImGuiWindow* starCardParent = ImGui::GetCurrentWindow()->RootWindow;
+    const bool cardVisible = ImGui::Begin("##star_info_card", nullptr, flags);
+    // Clicking the viewport brings it forward. Keep the star card above it
+    // without taking keyboard focus.
+    {
+        ImGuiContext& g = *ImGui::GetCurrentContext();
+        ImGuiWindow* card = ImGui::GetCurrentWindow();
+        if (ImGui::FindWindowDisplayIndex(card) < ImGui::FindWindowDisplayIndex(starCardParent))
+            ImGui::BringWindowToDisplayFront(card);
+    }
+    if (cardVisible) {
         const char* zh = info.zhName && info.zhName[0] ? info.zhName : nullptr;
         const char* en = info.iauName && info.iauName[0] ? info.iauName : nullptr;
         if (ps.useChinese && zh) ImGui::TextUnformatted(zh);

@@ -2,6 +2,7 @@
 #include "ground_scene.h"
 #include "star_catalog.h"
 #include "sky_atlas.h"
+#include "star_selection.h"
 #include "milky_tone.h"
 #include "sky_data.h"
 #include "gles/gl_compat.h"
@@ -1421,6 +1422,31 @@ bool DrawGroundEclipseView(Scene& scene, PanelState& ps, const EclipseEvent* e,
         }
         dl->PopClipRect();
     }
+    if (ps.realStars && starVis > 0.02f && ps.selectedStar >= 0) {
+        const auto& cat = hipparcosStars();
+        if ((size_t)ps.selectedStar < cat.size() && hy > p0.y) {
+            const CatalogStar& st = cat[(size_t)ps.selectedStar];
+            double v[3] = {st.dir[0], st.dir[1], st.dir[2]};
+            double az, alt;
+            j2000ToHoriz(v, scene.clock().jd, lstDeg, lat, az, alt);
+            const double a = deg2rad(alt), z = deg2rad(az);
+            const double va = deg2rad(proj.viewAlt), vaz = deg2rad(proj.viewAz);
+            const double along = std::cos(a) * std::cos(va) * std::cos(z - vaz) +
+                                 std::sin(a) * std::sin(va);
+            if (alt > 0.2 && along > 1e-4) {
+                ImVec2 sp = proj.project(az, alt);
+                const float b = std::clamp((6.8f - st.mag) / 7.6f, 0.0f, 1.0f);
+                const float uiScale = std::clamp(ImGui::GetFontSize() / 16.0f, 0.75f, 2.5f);
+                const float starRadius = (0.55f + 2.6f * std::pow(b, 1.2f)) * uiScale *
+                                         (1.0f + 0.45f * clamp01f((bodyScale - 1.0f) / 10.0f));
+                if (sp.x >= p0.x && sp.x <= p1.x && sp.y >= p0.y && sp.y <= p1.y) {
+                    dl->PushClipRect(p0, ImVec2(p1.x, std::min(p1.y, hy)), true);
+                    DrawStarSelectionRing(dl, sp, starRadius);
+                    dl->PopClipRect();
+                }
+            }
+        }
+    }
     drawHorizonCompass(dl, proj, ps, p0, p1, gMesh.id == GS_Blank);
     dl->PopClipRect();
 
@@ -1545,7 +1571,7 @@ bool DrawGroundEclipseView(Scene& scene, PanelState& ps, const EclipseEvent* e,
                                  : 0;
             // Prefer named / bright stars: search up to naked-eye limit at least.
             if (ps.realStars && n < hipparcosCountToMag(6.5f)) n = std::min((int)cat.size(), hipparcosCountToMag(6.5f));
-            float best = 14.0f;
+            float best = StarPickRadius();
             int bestIdx = -1;
             ImVec2 m = io.MousePos;
             for (int i = 0; i < n; ++i) {
