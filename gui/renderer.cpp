@@ -1,4 +1,8 @@
 #include "renderer.h"
+#include "star_catalog.h"
+
+// Magnitude limits for the "星空密度" setting (index 3 = whole catalogue).
+static const float kStarMagLimits[4] = {5.0f, 6.5f, 8.0f, 99.0f};
 #include "mesh_frames.h"
 #include "moon_phase_light.h"
 
@@ -242,6 +246,50 @@ static const char* kFS_star =
     "  frag = vec4(uColor, a);\n"
     "}\n";
 
+
+// Hipparcos star background. Each star is a camera-facing quad whose centre is
+// the star's J2000 equatorial direction; uJ2000ToWorld rotates it to the
+// equinox/ecliptic of date and into the world frame, so the stars stay fixed
+// against the planets as the equinox precesses. Offsets are applied in clip
+// space, so a star keeps its pixel size whatever the zoom.
+static const char* kVS_hipstar =
+    SXWNL_GLSL_VERSION
+    "layout(location=0) in vec3  aDir;\n"
+    "layout(location=1) in vec2  aOffset;\n"
+    "layout(location=2) in float aSize;\n"
+    "layout(location=3) in float aBright;\n"
+    "layout(location=4) in vec3  aColor;\n"
+    "uniform mat4 uViewProj;\n"
+    "uniform vec3 uCol0;\n"
+    "uniform vec3 uCol1;\n"
+    "uniform vec3 uCol2;\n"
+    "uniform vec2 uViewport;\n"
+    "out vec2 vUV; out float vBright; out vec3 vColor;\n"
+    "void main(){\n"
+    "  vec3 d = uCol0 * aDir.x + uCol1 * aDir.y + uCol2 * aDir.z;\n"
+    "  vec4 clip = uViewProj * vec4(d * 800.0, 1.0);\n"
+    "  clip.xy += aOffset * aSize * 2.0 / uViewport * clip.w;\n"
+    "  gl_Position = clip;\n"
+    "  vUV = aOffset * 0.5 + 0.5;\n"
+    "  vBright = aBright;\n"
+    "  vColor = aColor;\n"
+    "}\n";
+
+static const char* kFS_hipstar =
+    SXWNL_GLSL_VERSION
+    "in vec2 vUV;\n"
+    "in float vBright;\n"
+    "in vec3 vColor;\n"
+    "out vec4 frag;\n"
+    "void main(){\n"
+    "  vec2  c = vUV - 0.5;\n"
+    "  float d = dot(c, c) * 4.0;\n"
+    "  if (d > 1.0) discard;\n"
+    "  float a = (1.0 - d);\n"
+    "  a *= a;\n"
+    "  frag = vec4(vColor * vBright, a * vBright);\n"
+    "}\n";
+
 // Solar flame particles: spherical emitter, turbulent outward drift, additive.
 static const char* kVS_flame =
     SXWNL_GLSL_VERSION
@@ -366,6 +414,7 @@ bool Renderer::init() {
     ringProg_ = linkProg(kVS_sphere, kFS_ring);
     lineProg_ = linkProg(kVS_line,   kFS_flat);
     starProg_ = linkProg(kVS_star,   kFS_star);
+    hipStarProg_ = linkProg(kVS_hipstar, kFS_hipstar);
     flameProg_ = linkProg(kVS_flame, kFS_flame);
     atmProg_  = linkProg(kVS_sphere, kFS_atm);
 
@@ -502,6 +551,59 @@ bool Renderer::init() {
         glEnableVertexAttribArray(2);
         glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, ss, (void*)(6*sizeof(float)));
         glEnableVertexAttribArray(3);
+        glBindVertexArray(0);
+    }
+
+
+    // Hipparcos real-star background: one static buffer, uploaded once.
+    // Six vertices per star: dir(3) + corner(2) + size px(1) + brightness(1) + rgb(3).
+    {
+        const auto& cat = hipparcosStars();
+        std::vector<float> hv;
+        hv.reserve(cat.size() * 6 * 10);
+        static const float kCorner[12] = {
+            -1.0f, -1.0f,  1.0f, -1.0f,  1.0f,  1.0f,
+            -1.0f, -1.0f,  1.0f,  1.0f, -1.0f,  1.0f,
+        };
+        hipStarCum_[0] = 0;
+        for (size_t i = 0; i < cat.size(); ++i) {
+            const CatalogStar& st = cat[i];
+            // Brighter stars are larger; the faintest stay near one pixel.
+            float t = std::clamp((6.5f - st.mag) / 8.0f, 0.0f, 1.0f);
+            float sz = 0.9f + 3.4f * std::pow(t, 1.3f);
+            float bright = std::clamp(1.05f - 0.13f * (st.mag + 1.5f), 0.16f, 1.0f);
+            float rgb[3];
+            starColourFromBV(st.bv, rgb);
+            for (int c = 0; c < 6; ++c) {
+                hv.push_back(st.dir[0]); hv.push_back(st.dir[1]); hv.push_back(st.dir[2]);
+                hv.push_back(kCorner[c * 2]); hv.push_back(kCorner[c * 2 + 1]);
+                hv.push_back(sz);
+                hv.push_back(bright);
+                hv.push_back(rgb[0]); hv.push_back(rgb[1]); hv.push_back(rgb[2]);
+            }
+        }
+        hipStarCount_ = (int)cat.size();
+        for (int k = 0; k < 4; ++k) hipStarCum_[k] = hipparcosCountToMag(kStarMagLimits[k]);
+    #ifdef __APPLE__
+        hipStarCount_ = 0;
+    #endif
+        glGenVertexArrays(1, &hipStarVAO_);
+        glGenBuffers(1, &hipStarVBO_);
+        glBindVertexArray(hipStarVAO_);
+        glBindBuffer(GL_ARRAY_BUFFER, hipStarVBO_);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(hv.size() * sizeof(float)),
+                     hv.data(), GL_STATIC_DRAW);
+        const int hs = 10 * (int)sizeof(float);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, hs, (void*)0);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, hs, (void*)(3 * sizeof(float)));
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, hs, (void*)(5 * sizeof(float)));
+        glEnableVertexAttribArray(2);
+        glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, hs, (void*)(6 * sizeof(float)));
+        glEnableVertexAttribArray(3);
+        glVertexAttribPointer(4, 3, GL_FLOAT, GL_FALSE, hs, (void*)(7 * sizeof(float)));
+        glEnableVertexAttribArray(4);
         glBindVertexArray(0);
     }
 
@@ -1683,7 +1785,45 @@ void Renderer::render(const Scene& scene, const gx::OrbitCamera& cam,
     gx::Vec3 billboardRight = gx::normalize(gx::cross(viewForward, gx::Vec3{0.0f, 1.0f, 0.0f}));
     if (gx::length(billboardRight) < 1e-4f) billboardRight = {1.0f, 0.0f, 0.0f};
     gx::Vec3 billboardUp = gx::normalize(gx::cross(billboardRight, viewForward));
-    if (starCount_ > 0) {
+    const bool useRealStars = opt.realStars && hipStarCount_ > 0 && hipStarProg_ != 0;
+    if (useRealStars) {
+        int level = std::clamp(opt.starDensity, 0, 3);
+        int nStars = level >= 3 ? hipStarCount_ : std::min(hipStarCum_[level], hipStarCount_);
+        if (nStars > 0) {
+            // J2000 equatorial -> equatorial of date (precession) -> ecliptic of
+            // date -> world, matching Scene::toWorld().
+            double P[9];
+            precessionMatrixJ2000ToDate(scene.clock().jd, P);
+            float m[9];
+            for (int c = 0; c < 3; ++c) {
+                float basis[3] = {c == 0 ? 1.0f : 0.0f, c == 1 ? 1.0f : 0.0f, c == 2 ? 1.0f : 0.0f};
+                double e[3];
+                applyPrecession(P, basis, e);
+                double n = std::sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
+                double ra = std::atan2(e[1], e[0]);
+                double de = std::asin(std::clamp(e[2] / n, -1.0, 1.0));
+                float w[3];
+                equatorialDateToWorld(ra, de, scene.clock().jd, w);
+                m[c * 3 + 0] = w[0]; m[c * 3 + 1] = w[1]; m[c * 3 + 2] = w[2];
+            }
+            glDepthMask(GL_FALSE);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+            glUseProgram(hipStarProg_);
+            glUniformMatrix4fv(glGetUniformLocation(hipStarProg_, "uViewProj"),
+                               1, GL_FALSE, vp.data());
+            glUniform3f(glGetUniformLocation(hipStarProg_, "uCol0"), m[0], m[1], m[2]);
+            glUniform3f(glGetUniformLocation(hipStarProg_, "uCol1"), m[3], m[4], m[5]);
+            glUniform3f(glGetUniformLocation(hipStarProg_, "uCol2"), m[6], m[7], m[8]);
+            glUniform2f(glGetUniformLocation(hipStarProg_, "uViewport"),
+                        (float)std::max(1, w_), (float)std::max(1, h_));
+            glBindVertexArray(hipStarVAO_);
+            glDrawArrays(GL_TRIANGLES, 0, nStars * 6);
+            glBindVertexArray(0);
+            glDepthMask(GL_TRUE);
+            glDisable(GL_BLEND);
+        }
+    } else if (starCount_ > 0) {
         glDepthMask(GL_FALSE);
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE); // additive: brightest stars glow
@@ -2431,6 +2571,8 @@ void Renderer::shutdown() {
     if (lineVBO_)   glDeleteBuffers(1, &lineVBO_);
     if (starVAO_)   glDeleteVertexArrays(1, &starVAO_);
     if (starVBO_)   glDeleteBuffers(1, &starVBO_);
+    if (hipStarVAO_) glDeleteVertexArrays(1, &hipStarVAO_);
+    if (hipStarVBO_) glDeleteBuffers(1, &hipStarVBO_);
     if (asteroidVAO_) glDeleteVertexArrays(1, &asteroidVAO_);
     if (asteroidVBO_) glDeleteBuffers(1, &asteroidVBO_);
     if (flameVAO_) glDeleteVertexArrays(1, &flameVAO_);
@@ -2440,6 +2582,7 @@ void Renderer::shutdown() {
     if (ringProg_)  glDeleteProgram(ringProg_);
     if (lineProg_)  glDeleteProgram(lineProg_);
     if (starProg_)  glDeleteProgram(starProg_);
+    if (hipStarProg_) glDeleteProgram(hipStarProg_);
     if (flameProg_) glDeleteProgram(flameProg_);
     if (atmProg_)   glDeleteProgram(atmProg_);
 

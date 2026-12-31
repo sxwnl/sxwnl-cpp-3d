@@ -1,5 +1,7 @@
 add_library(sxwnl_gles_renderer STATIC
   ${SXWNL_ROOT}/gui/renderer.cpp
+  ${SXWNL_ROOT}/gui/star_catalog.cpp
+  ${SXWNL_ROOT}/gui/hipparcos_data.cpp
   ${SXWNL_ROOT}/gui/objloader.cpp
   ${SXWNL_ROOT}/gui/stb_impl.cpp)
 

@@ -28,6 +28,10 @@ struct RenderOptions {
     float gravityGridDensity = 2.0f;
     float gravityGridCurvature = 1.2f;
     float bg[3]      = {0.02f, 0.02f, 0.05f};
+    // Real Hipparcos star background (default) or the old random star field.
+    bool realStars = true;
+    // 0: bright stars (<=5.0), 1: naked eye (<=6.5, default), 2: deep (<=8.0), 3: all.
+    int  starDensity = 1;
 };
 
 // Eclipse geometry laid into the solar-system scene: the shadow cone from
@@ -190,6 +194,12 @@ private:
     // Star-field VAO: pos(3)+size(1)+brightness(1) = 5 floats/star.
     unsigned int starVAO_ = 0, starVBO_ = 0;
     int starCount_ = 0;
+
+    // Hipparcos background: dir(3)+corner(2)+size px(1)+brightness(1)+rgb(3).
+    unsigned int hipStarProg_ = 0;
+    unsigned int hipStarVAO_ = 0, hipStarVBO_ = 0;
+    int hipStarCount_ = 0;
+    int hipStarCum_[4] = {0, 0, 0, 0};  // stars within each density limit
 
     // Asteroid belt VAO: pos(3)+size(1)+brightness(1) = 5 floats/particle.
     unsigned int asteroidVAO_ = 0, asteroidVBO_ = 0;

@@ -284,6 +284,11 @@ struct PanelState {
     // Visually magnify Sun/Moon/planets/bright stars in wide-FOV ground view
     // while keeping relative eclipse geometry exact. Default: ON.
     bool  groundMagnifyBodies = true;
+    // Star background (3-D view and ground view): Hipparcos catalogue when
+    // true, the old procedural random stars when false.
+    bool  realStars = true;
+    // 0 bright (<=5.0), 1 naked eye (<=6.5, default), 2 deep (<=8.0), 3 all.
+    int   starDensity = 1;
     // One-shot trigger to re-anchor the fixed ground camera to the target body.
     bool  groundResetAnchor = false;
 };

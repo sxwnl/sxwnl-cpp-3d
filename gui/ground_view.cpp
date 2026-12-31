@@ -1,5 +1,6 @@
 #include "ground_view.h"
 #include "ground_scene.h"
+#include "star_catalog.h"
 
 #include <algorithm>
 #include <cmath>
@@ -269,6 +270,77 @@ void drawStars(ImDrawList* dl, const SkyProjection& proj, ImVec2 p0, ImVec2 p1,
             }
         }
         dl->AddCircleFilled(p, r, IM_COL32(cr, cg, cb, (int)(a * 255.0f)), 8);
+    }
+}
+
+// Real Hipparcos stars. Positions are J2000; they are precessed to the equinox
+// of date so they share the frame of the local sidereal time and of the
+// planets drawn by drawGroundPlanets. The table is sorted by magnitude, so the
+// density setting is a prefix. Wider fields pack more stars per pixel, so the
+// faint end is dimmed and shrunk as the field widens instead of smearing into
+// a white haze.
+void drawHipparcosStars(ImDrawList* dl, const SkyProjection& proj, ImVec2 p0, ImVec2 p1,
+                        float visibility, double lstDeg, double latDeg, float bodyScale,
+                        double jd, int density, float fovDeg) {
+    if (visibility <= 0.02f) return;
+    const auto& cat = hipparcosStars();
+    if (cat.empty()) return;
+    static const float kLimits[4] = {5.0f, 6.5f, 8.0f, 99.0f};
+    density = std::clamp(density, 0, 3);
+    const int n = density >= 3 ? (int)cat.size()
+                               : std::min((int)cat.size(), hipparcosCountToMag(kLimits[density]));
+
+    double P[9];
+    precessionMatrixJ2000ToDate(jd, P);
+    const double lstRad = deg2rad(lstDeg);
+    const double latRad = deg2rad(latDeg);
+    const float magBoost = 1.0f + 0.45f * clamp01f((bodyScale - 1.0f) / 10.0f);
+    // 1 at narrow fields (<= 20 deg), down to ~0.55 at 120 deg.
+    const float wide = clamp01f((fovDeg - 20.0f) / 100.0f);
+    const float faintScale = 1.0f - 0.45f * wide;
+    const float uiScale = std::clamp(ImGui::GetFontSize() / 16.0f, 0.75f, 2.5f);
+
+    for (int i = 0; i < n; ++i) {
+        const CatalogStar& st = cat[(size_t)i];
+        double e[3];
+        applyPrecession(P, st.dir, e);
+        double raRad = std::atan2(e[1], e[0]);
+        double decRad = std::asin(std::clamp(e[2], -1.0, 1.0));
+        double az, alt;
+        eqToHoriz(raRad, decRad, lstRad, latRad, az, alt);
+        if (alt <= 0.2) continue;
+        double dAz = az - proj.viewAz;
+        while (dAz < -180.0) dAz += 360.0;
+        while (dAz >  180.0) dAz -= 360.0;
+        if (std::fabs(dAz) > 89.0 && proj.viewAlt < 70.0) continue;
+        ImVec2 p = proj.project(az, alt);
+        if (p.x < p0.x - 4.0f || p.x > p1.x + 4.0f || p.y < p0.y - 4.0f || p.y > p1.y + 4.0f) continue;
+
+        // Brightness falls with magnitude; below the horizon extinction is ignored.
+        float b = std::clamp((6.8f - st.mag) / 7.6f, 0.0f, 1.0f);   // 1 at mag -0.8
+        float r = (0.55f + 2.6f * std::pow(b, 1.2f)) * uiScale;
+        float a = 0.22f + 0.78f * std::pow(b, 0.8f);
+        if (st.mag > 4.0f) {
+            float f = clamp01f((st.mag - 4.0f) / 4.0f);
+            r *= 1.0f - (1.0f - faintScale) * f;
+            a *= 1.0f - (1.0f - faintScale * 0.8f) * f;
+        }
+        r *= magBoost;
+        a = clamp01f(visibility * a * (magBoost > 1.05f ? 1.1f : 1.0f));
+        float rgb[3];
+        starColourFromBV(st.bv, rgb);
+        ImU32 col = IM_COL32((int)(rgb[0] * 255.0f), (int)(rgb[1] * 255.0f),
+                             (int)(rgb[2] * 255.0f), (int)(a * 255.0f));
+        if (st.mag < 1.6f && magBoost > 1.05f) {
+            addRadialGlow(dl, p, r * 0.6f, r * 2.8f,
+                          (col & 0x00FFFFFF) | ((ImU32)(a * 110.0f) << 24),
+                          col & 0x00FFFFFF, 12);
+        }
+        if (r < 0.75f * uiScale) {
+            dl->AddRectFilled(ImVec2(p.x - r, p.y - r), ImVec2(p.x + r, p.y + r), col);
+        } else {
+            dl->AddCircleFilled(p, r, col, r > 2.0f ? 10 : 6);
+        }
     }
 }
 
@@ -894,7 +966,11 @@ bool DrawGroundEclipseView(Scene& scene, PanelState& ps, const EclipseEvent& e,
     const float bodyScale = ComputeGroundBodyScale(ps.groundFovDeg, ps.groundMagnifyBodies);
     const double lstDeg = localSiderealDeg(ut, lon);
     float starVis = clamp01f(1.0f - skyLight * 2.4f);
-    drawStars(dl, proj, p0, p1, starVis, lstDeg, lat, bodyScale);
+    if (ps.realStars)
+        drawHipparcosStars(dl, proj, p0, p1, starVis, lstDeg, lat, bodyScale,
+                           scene.clock().jd, ps.starDensity, ps.groundFovDeg);
+    else
+        drawStars(dl, proj, p0, p1, starVis, lstDeg, lat, bodyScale);
 
     // ---- Procedural ground scene & clouds ----------------------------------
     const GroundSceneMesh& gMesh = cachedGroundScene(ps.groundScene);

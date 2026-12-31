@@ -2553,6 +2553,24 @@ void DrawDisplaySettings(Scene& scene, RenderOptions& ropt, PanelState& ps) {
     }
     ImGui::Checkbox(UI(ps, "地面视角天体放大", "Magnify sky bodies"), &ps.groundMagnifyBodies);
 
+    ImGui::Spacing();
+    ImGui::Checkbox(UI(ps, "真实星空 (Hipparcos)", "Real stars (Hipparcos)"), &ps.realStars);
+    if (ps.realStars) {
+        ImGui::TextDisabled("%s", UI(ps, "星空密度", "Star density"));
+        const char* zh[] = {"亮星 (≤5.0等)", "肉眼 (≤6.5等)", "深空 (≤8.0等)", "全部 (约12等)"};
+        const char* en[] = {"Bright (<=5.0)", "Naked eye (<=6.5)", "Deep (<=8.0)", "All (~12)"};
+        ps.starDensity = std::clamp(ps.starDensity, 0, 3);
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::BeginCombo("##star_density", ps.useChinese ? zh[ps.starDensity] : en[ps.starDensity])) {
+            for (int i = 0; i < 4; ++i) {
+                bool sel = ps.starDensity == i;
+                if (ImGui::Selectable(ps.useChinese ? zh[i] : en[i], sel)) ps.starDensity = i;
+                if (sel) ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
+    }
+
     if (!ps.mobileShell) {
         ImGui::Spacing();
         ImGui::TextDisabled("%s", UI(ps, "字体大小", "Font size"));
@@ -3356,6 +3374,8 @@ void DrawViewportContent(Renderer& renderer, Scene& scene, gx::OrbitCamera& cam,
             }
         }
     }
+    ropt.realStars = ps.realStars;
+    ropt.starDensity = ps.starDensity;
     renderer.render(scene, cam, ropt, eclipseOverlay.active ? &eclipseOverlay : nullptr);
 
     ImVec2 origin = ImGui::GetCursorScreenPos();
@@ -3739,6 +3759,8 @@ void LoadAppSettings(RenderOptions& ropt, PanelState& ps) {
         else if (key == "groundFovDeg")      ps.groundFovDeg = parseFloat(val, ps.groundFovDeg);
         else if (key == "groundScene")       ps.groundScene = parseInt(val, ps.groundScene);
         else if (key == "groundMagnifyBodies") ps.groundMagnifyBodies = parseBool(val, ps.groundMagnifyBodies);
+        else if (key == "realStars")         ps.realStars = parseBool(val, ps.realStars);
+        else if (key == "starDensity")       ps.starDensity = parseInt(val, ps.starDensity);
         else if (key == "mobilePage")        ps.mobilePage = parseInt(val, ps.mobilePage);
         else if (key == "mobileSheetOpen")   ps.mobileSheetOpen = parseBool(val, ps.mobileSheetOpen);
         else if (key == "uiLayoutMode")      ps.uiLayoutMode = parseInt(val, ps.uiLayoutMode);
@@ -3802,6 +3824,8 @@ void SaveAppSettings(const RenderOptions& ropt, const PanelState& ps) {
     out << "groundFovDeg=" << ps.groundFovDeg << "\n";
     out << "groundScene=" << ClampGroundScene(ps.groundScene) << "\n";
     out << "groundMagnifyBodies=" << (ps.groundMagnifyBodies ? 1 : 0) << "\n";
+    out << "realStars=" << (ps.realStars ? 1 : 0) << "\n";
+    out << "starDensity=" << std::clamp(ps.starDensity, 0, 3) << "\n";
     out << "mobilePage=" << ps.mobilePage << "\n";
     out << "mobileSheetOpen=" << (ps.mobileSheetOpen ? 1 : 0) << "\n";
     out << "uiLayoutMode=" << ClampUiLayoutMode(ps.uiLayoutMode) << "\n";

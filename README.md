@@ -540,4 +540,14 @@ sxwnl-cpp/
 
 ## 说明
 
+### 星空数据
+
+3D 太阳系视图和地面视角的真实星空使用 ESA Hipparcos 主星表（CDS VizieR I/239，`hip_main.dat`），共收录 117 955 颗有位置的恒星。致谢 ESA Hipparcos 任务及 CDS。
+
+- 来源：<https://cdsarc.cds.unistra.fr/ftp/I/239/hip_main.dat.gz>（主站不可用时可用镜像 <https://vizier.china-vo.org/ftp/cats/I/239/hip_main.dat.gz>）
+- 生成脚本：`tools/gen_hipparcos.py`，输出 `gui/hipparcos_data.cpp`。每颗星 12 字节：J2000.0 赤经、赤纬、V 星等（缺失时用 Hp）、B−V（缺失时取 0.65）。星表历元为 J1991.25，已用自行推到 J2000.0。
+- 行星位置是当日平春分点/黄道，渲染时用 IAU 1976 岁差把 J2000 恒星方向转到当日春分点，避免星空与行星错位。
+- 默认显示到 6.5 等（约 8870 颗）。「显示设置」里的「真实星空 (Hipparcos)」默认开启，关闭后回到原来的随机星空；「星空密度」可选亮星（≤5.0 等）、肉眼（≤6.5 等）、深空（≤8.0 等）和全部。
+- 本次没有加入银河背景贴图。
+
 本工程核心移植工作大多在手机端用 [C4droid](https://blog.qaiu.top/archives/c4droid) 完成，代码格式较随意，但经多次迭代后精度与 JS 版完全一致，计算效率远高于 JS 版。
