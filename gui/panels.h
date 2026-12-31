@@ -299,6 +299,13 @@ struct PanelState {
     int   selectedStar = -1;
     // One-shot trigger to re-anchor the fixed ground camera to the target body.
     bool  groundResetAnchor = false;
+    // Free ground view (星空地面视角) entered from the solar-system viewport
+    // without any eclipse selected. Runtime only, never saved, so every launch
+    // starts in the solar-system view. Ignored while an eclipse is selected.
+    bool  groundFreeView = false;
+    // Field of view of the free ground view; kept apart from groundFovDeg so
+    // the eclipse ground view keeps its own (persisted) telephoto field.
+    float freeGroundFovDeg = 75.0f;
 };
 
 // Top menu bar (call before any window so it sits above the dockspace).

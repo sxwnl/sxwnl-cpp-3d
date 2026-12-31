@@ -1593,7 +1593,7 @@ static void StartEclipseDemo(Scene& scene, PanelState& ps, const EclipseEvent& e
 static void StopEclipseDemo(Scene& scene, PanelState& ps, bool pause) {
     PlaybackPolicyState st = ExportPolicyState(ps);
     EndEclipseDemoSpeed(scene.clock(), st, pause);
-    if (ps.vpEclipseView != PanelState::EV_Ground || ps.selectedEclipse < 0)
+    if (!GroundEclipseViewActive(ps))
         RestoreGroundSavedSpeed(scene.clock(), st);
     ImportPolicyState(ps, st);
 }
@@ -1605,7 +1605,7 @@ static void UpdateEclipseDemo(Scene& scene, PanelState& ps) {
         (ps.selectedEclipse >= 0 && ps.selectedEclipse < (int)ps.eclipseEvents.size());
     double first = 0.0, last = 0.0;
     if (hasEclipse) EclipseSpan(ps.eclipseEvents[ps.selectedEclipse], first, last);
-    const bool groundView = hasEclipse && (ps.vpEclipseView == PanelState::EV_Ground);
+    const bool groundView = GroundEclipseViewActive(ps);
     PlaybackPolicyState st = ExportPolicyState(ps);
     TickPlaybackPolicy(scene.clock(), st, hasEclipse, first, last,
                        SceneUtcToTd(scene), groundView);
@@ -3165,7 +3165,8 @@ struct VpPill {
 };
 enum {
     VP_ORBITAL = 0, VP_GROUND, VP_GEOMETRY, VP_LOCAL, VP_BEST,
-    VP_SCENE, VP_PLAY, VP_FROM_C1, VP_EXIT
+    VP_SCENE, VP_PLAY, VP_FROM_C1, VP_EXIT,
+    VP_FREE_ENTER, VP_FREE_EXIT
 };
 static const char* GroundScenePillLabel(const PanelState& ps) {
     static const char* zh[GS_Count] = {
@@ -3183,7 +3184,17 @@ static float LayoutEclipsePills(const Scene& scene, const PanelState& ps,
                                 const EclipseEvent* e, ImVec2 origin, float w,
                                 ImVec2 badgeSize, std::vector<VpPill>& out) {
     out.clear();
-    if (!e) return origin.y;
+    if (!e) {
+        // No eclipse selected: the ground sky is still reachable. One pill to
+        // step onto the ground, and while there, the scene switch and a way
+        // back to the solar system.
+        if (ps.groundFreeView) {
+            out.push_back({UI(ps, "返回太阳系", "Solar system"), false, VP_FREE_EXIT});
+            out.push_back({GroundScenePillLabel(ps), false, VP_SCENE});
+        } else {
+            out.push_back({UI(ps, "地面视角", "Ground"), false, VP_FREE_ENTER});
+        }
+    } else {
     const bool ground = (ps.vpEclipseView == PanelState::EV_Ground);
     out.push_back({UI(ps, "轨道视角", "Orbital"), !ground, VP_ORBITAL});
     out.push_back({UI(ps, "地面视角", "Ground"),   ground, VP_GROUND});
@@ -3204,6 +3215,7 @@ static float LayoutEclipsePills(const Scene& scene, const PanelState& ps,
                    scene.clock().playing, VP_PLAY});
     out.push_back({UI(ps, "从食始", "From C1"), false, VP_FROM_C1});
     out.push_back({UI(ps, "退出演示", "Exit"), false, VP_EXIT});
+    }
 
     const float padX = S(10.0f), gap = S(6.0f), margin = S(10.0f);
     const float right = origin.x + w - margin;
@@ -3250,7 +3262,8 @@ static float LayoutEclipsePills(const Scene& scene, const PanelState& ps,
 
 static void DrawEclipsePills(Scene& scene, PanelState& ps, const EclipseEvent* e,
                              const std::vector<VpPill>& pills) {
-    if (!e || pills.empty()) return;
+    if (pills.empty()) return;
+    (void)e;
     const ImVec2 keep = ImGui::GetCursorScreenPos();
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(S(10.0f), S(6.0f)));
     for (size_t i = 0; i < pills.size(); ++i) {
@@ -3282,6 +3295,19 @@ static void DrawEclipsePills(Scene& scene, PanelState& ps, const EclipseEvent* e
                     if (scene.clock().playing) UpdateEclipseDemo(scene, ps);
                     break;
                 case VP_FROM_C1:  StartEclipseDemo(scene, ps, *e); break;
+                case VP_FREE_ENTER:
+                    // Step onto the ground where the observer is, at the
+                    // current time: no eclipse is selected, no demo starts and
+                    // the clock is left alone.
+                    ps.groundFreeView = true;
+                    ps.groundLookYawDeg = ps.groundLookPitchDeg = 0.0f;
+                    ps.groundResetAnchor = true;
+                    ps.selectedStar = -1;
+                    break;
+                case VP_FREE_EXIT:
+                    ps.groundFreeView = false;
+                    ps.selectedStar = -1;
+                    break;
                 case VP_EXIT:
                     // Out of the demonstration entirely: the clock gets its own
                     // rate back - leaving it on the eclipse's crawl, or landing
@@ -3339,7 +3365,12 @@ void DrawViewportContent(Renderer& renderer, Scene& scene, gx::OrbitCamera& cam,
     const EclipseEvent* selected = nullptr;
     if (ps.selectedEclipse >= 0 && ps.selectedEclipse < (int)ps.eclipseEvents.size())
         selected = &ps.eclipseEvents[ps.selectedEclipse];
-    const bool groundMode = selected && ps.vpEclipseView == PanelState::EV_Ground;
+    // Selecting an eclipse hands the viewport to the eclipse controls; the
+    // free ground view ends there so leaving the eclipse lands back in the
+    // solar-system view.
+    if (selected) ps.groundFreeView = false;
+    const bool freeGround = !selected && ps.groundFreeView;
+    const bool groundMode = (selected && ps.vpEclipseView == PanelState::EV_Ground) || freeGround;
     // The shadow-geometry pill is what turns the ordinary orbital view into a
     // study of one eclipse: the rest of the solar system leaves the frame, the
     // Moon goes back onto the true light axis, and the camera is put where the
@@ -3421,7 +3452,7 @@ void DrawViewportContent(Renderer& renderer, Scene& scene, gx::OrbitCamera& cam,
         float bottom = LayoutEclipsePills(scene, ps, selected, origin, (float)w,
                                           badgeSize, pills);
         float topInset = std::max(bottom - origin.y, badgeSize.y + S(9.0f)) + S(6.0f);
-        DrawGroundEclipseView(scene, ps, *selected, origin, (float)w, (float)h,
+        DrawGroundEclipseView(scene, ps, freeGround ? nullptr : selected, origin, (float)w, (float)h,
                               viewportHovered, topInset);
         DrawViewportClockBadge(scene, ps, origin);
         DrawEclipsePills(scene, ps, selected, pills);

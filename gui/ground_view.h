@@ -15,11 +15,15 @@ namespace sx {
 // `topInset` is how much of the top the viewport chrome has already claimed, so
 // the readout can start below it rather than under it. Returns true when it has
 // taken the pointer, so the caller leaves the orbit camera alone.
-bool DrawGroundEclipseView(Scene& scene, PanelState& ps, const EclipseEvent& e,
+// `e` is the selected eclipse, or null for the free ground view: the same sky
+// over the local observer at the current time, facing south, drawing the Sun
+// and the Moon wherever each is up and without any eclipse readout.
+bool DrawGroundEclipseView(Scene& scene, PanelState& ps, const EclipseEvent* e,
                            ImVec2 origin, float w, float h, bool hovered,
                            float topInset = 0.0f);
 
-// True when the 3-D viewport is standing on the ground for the selected eclipse.
+// True when the 3-D viewport is standing on the ground: the selected eclipse's
+// ground view, or the free ground view with no eclipse selected.
 bool GroundEclipseViewActive(const PanelState& ps);
 
 // GL texture of the Milky Way panorama, supplied by the viewport before drawing.

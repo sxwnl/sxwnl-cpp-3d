@@ -1201,64 +1201,153 @@ SkyView cachedSkyView(double jdTd, double lon, double lat, double altKm) {
 
 } // namespace
 
-bool DrawGroundEclipseView(Scene& scene, PanelState& ps, const EclipseEvent& e,
+// ---------------------------------------------------------------------------
+//  Free ground view: the ordinary Sun and Moon
+// ---------------------------------------------------------------------------
+// Not an eclipse drawing: a plain bright disc with its glare, wherever the Sun
+// happens to be. If the Moon is in front of it the Moon is drawn afterwards and
+// covers it, as it does in the sky.
+void drawOrdinarySun(ImDrawList* dl, const SkyView& sky, const SkyProjection& proj,
+                     ImVec2 sunP, float bodyScale) {
+    const float ppd = proj.pxPerDeg() * bodyScale;
+    float rs = std::max((float)sky.sun.radiusDeg * ppd, 1.5f);
+    addGlare(dl, sunP, rs * 0.9f, 255, 240, 200, 0.85f, 1.15f);
+    dl->AddCircleFilled(sunP, rs, IM_COL32(255, 250, 232, 255), 72);
+}
+
+// The Moon at its current phase. The lit limb faces the Sun; the terminator is
+// the half-ellipse whose width follows the illuminated fraction.
+void drawOrdinaryMoon(ImDrawList* dl, const SkyView& sky, const SkyProjection& proj,
+                      ImVec2 moonP, float bodyScale) {
+    const float ppd = proj.pxPerDeg() * bodyScale;
+    float r = std::max((float)sky.moon.radiusDeg * ppd, 2.0f);
+    const float illum = clamp01f((float)sky.moonIllum);
+
+    // Direction from the Moon to the Sun on screen.
+    ImVec2 sunP = proj.project(sky.sun.azimuthDeg, sky.sun.altitudeDeg);
+    float lx = sunP.x - moonP.x, ly = sunP.y - moonP.y;
+    float ll = std::sqrt(lx * lx + ly * ly);
+    if (ll < 1e-3f) { lx = 1.0f; ly = 0.0f; ll = 1.0f; }
+    lx /= ll; ly /= ll;
+    const float px = -ly, py = lx;   // perpendicular
+
+    addGlare(dl, moonP, r, 198, 210, 236, 0.18f * (0.3f + 0.7f * illum), 1.1f);
+    // Earthshine-dark disc, so the unlit part is still a disc and not a hole.
+    dl->AddCircleFilled(moonP, r, IM_COL32(52, 54, 62, 255), 96);
+
+    if (illum > 0.01f) {
+        // Lit region: the bright half-limb, closed by the terminator.
+        // Terminator offset along the Sun direction: +(1-2k) r at the centre
+        // line... sign: lit side is towards the Sun (+), so the terminator
+        // sits at -(2k-1) * sqrt(r^2 - y^2).
+        const int N = 40;
+        std::vector<ImVec2> pts;
+        pts.reserve(2 * N + 2);
+        auto put = [&](float u, float v) {
+            pts.push_back(ImVec2(moonP.x + lx * u + px * v, moonP.y + ly * u + py * v));
+        };
+        for (int i = 0; i <= N; ++i) {
+            float v = -r + 2.0f * r * (float)i / (float)N;
+            float u = std::sqrt(std::max(0.0f, r * r - v * v));
+            put(u, v);
+        }
+        for (int i = N; i >= 0; --i) {
+            float v = -r + 2.0f * r * (float)i / (float)N;
+            float u = std::sqrt(std::max(0.0f, r * r - v * v));
+            put(-(2.0f * illum - 1.0f) * u, v);
+        }
+        dl->AddConcavePolyFilled(pts.data(), (int)pts.size(), IM_COL32(236, 232, 219, 255));
+        // Maria, clipped to the lit part by drawing them only where lit.
+        const float maria[][3] = {
+            {-0.30f, -0.42f, 0.21f}, {-0.11f, -0.31f, 0.18f},
+            { 0.12f, -0.36f, 0.15f}, { 0.24f, -0.17f, 0.13f},
+            { 0.19f,  0.05f, 0.18f},
+            { 0.47f, -0.29f, 0.08f},
+            {-0.47f,  0.01f, 0.16f}, {-0.41f,  0.27f, 0.15f},
+            { 0.03f,  0.33f, 0.13f},
+        };
+        dl->PushClipRect(ImVec2(moonP.x - r - 1, moonP.y - r - 1),
+                         ImVec2(moonP.x + r + 1, moonP.y + r + 1), true);
+        for (const auto& m : maria) {
+            // Maria are laid out with screen-up = -y; keep them fixed on the disc.
+            float mx = m[0] * r, my = m[1] * r;
+            float u = mx * lx + my * ly;
+            float v = mx * px + my * py;
+            float limb = std::sqrt(std::max(0.0f, r * r - v * v));
+            float term = -(2.0f * illum - 1.0f) * limb;
+            if (u < term + m[2] * r * 0.5f) continue;
+            if (std::sqrt(mx * mx + my * my) + m[2] * r > r) continue;
+            ImVec2 c{moonP.x + mx, moonP.y + my};
+            dl->AddCircleFilled(c, m[2] * r, IM_COL32(186, 183, 176, 130), 24);
+        }
+        dl->PopClipRect();
+    }
+    addRadialGlow(dl, moonP, r * 0.86f, r,
+                  IM_COL32(120, 116, 108, 0), IM_COL32(120, 116, 108, 70));
+}
+
+bool DrawGroundEclipseView(Scene& scene, PanelState& ps, const EclipseEvent* e,
                            ImVec2 origin, float w, float h, bool hovered,
                            float topInset) {
     ImGuiIO& io = ImGui::GetIO();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 p0 = origin, p1{origin.x + w, origin.y + h};
-    const bool solar = (e.kind == EclipseEvent::Solar);
+    const bool freeView = (e == nullptr);
+    const bool solar = freeView || e->kind == EclipseEvent::Solar;
+    float& fovDeg = freeView ? ps.freeGroundFovDeg : ps.groundFovDeg;
 
     double ut = scene.clock().jd - kJ2K;
     const double nowTd = ut + dt_T(ut);
 
     double lon = ps.observerLongitude, lat = ps.observerLatitude;
     bool followed = false;
-    if (ps.groundBestSeat && bestObserver(ps, e, lon, lat)) followed = true;
+    if (!freeView && ps.groundBestSeat && bestObserver(ps, *e, lon, lat)) followed = true;
 
     SkyView sky = cachedSkyView(nowTd, lon, lat, ps.observerAltitudeKm);
 
     // ---- Input: look around, and zoom the field of view ---------------------
-    ps.groundFovDeg = std::clamp(ps.groundFovDeg, 0.6f, 110.0f);
+    fovDeg = std::clamp(fovDeg, 0.6f, 110.0f);
     if (hovered) {
         if (ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
-            float ppd = (float)(0.5 * std::min(w, h) / std::tan(deg2rad(ps.groundFovDeg * 0.5)))
+            float ppd = (float)(0.5 * std::min(w, h) / std::tan(deg2rad(fovDeg * 0.5)))
                       * (float)(kPI / 180.0);
             ps.groundLookYawDeg   -= io.MouseDelta.x / std::max(ppd, 1e-3f);
             ps.groundLookPitchDeg += io.MouseDelta.y / std::max(ppd, 1e-3f);
         }
         if (io.MouseWheel != 0.0f)
-            ps.groundFovDeg *= std::pow(0.88f, std::clamp(io.MouseWheel, -8.0f, 8.0f));
+            fovDeg *= std::pow(0.88f, std::clamp(io.MouseWheel, -8.0f, 8.0f));
         if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
             ps.groundLookYawDeg = ps.groundLookPitchDeg = 0.0f;
             ps.groundResetAnchor = true;
         }
     }
-    ps.groundFovDeg = std::clamp(ps.groundFovDeg, 0.6f, 110.0f);
+    fovDeg = std::clamp(fovDeg, 0.6f, 110.0f);
     ps.groundLookYawDeg = std::clamp(ps.groundLookYawDeg, -180.0f, 180.0f);
     ps.groundLookPitchDeg = std::clamp(ps.groundLookPitchDeg, -89.0f, 89.0f);
 
     const SkyBodyView& target = solar ? sky.sun : sky.moon;
+    // Free view: face south, 25 degrees up, so sky and horizon share the frame.
+    const int anchorKey = freeView ? -2 : ps.selectedEclipse;
     // Anchor the observer's horizontal camera orientation once on entry,
     // eclipse/observer switch, or explicit recentre. During playback the
     // camera stays fixed to the ground so terrain, trees, and mountains never
     // move or spin with simulation time.
     static GroundCameraAnchor s_anchor;
     if (ps.groundResetAnchor ||
-        GroundAnchorNeedsReset(s_anchor, ps.selectedEclipse, ps.groundBestSeat, lon, lat)) {
+        GroundAnchorNeedsReset(s_anchor, anchorKey, ps.groundBestSeat, lon, lat)) {
         s_anchor.valid = true;
-        s_anchor.eclipseIndex = ps.selectedEclipse;
+        s_anchor.eclipseIndex = anchorKey;
         s_anchor.bestSeat = ps.groundBestSeat;
         s_anchor.observerLon = lon;
         s_anchor.observerLat = lat;
-        s_anchor.baseAzDeg = target.azimuthDeg;
-        s_anchor.baseAltDeg = std::clamp(target.altitudeDeg, -89.8, 89.8);
+        s_anchor.baseAzDeg = freeView ? 180.0 : target.azimuthDeg;
+        s_anchor.baseAltDeg = freeView ? 25.0 : std::clamp(target.altitudeDeg, -89.8, 89.8);
         ps.groundResetAnchor = false;
     }
 
     SkyProjection proj;
     proj.centre = ImVec2(origin.x + w * 0.5f, origin.y + h * 0.5f);
-    proj.k = (float)(0.5 * std::min(w, h) / std::tan(deg2rad(ps.groundFovDeg * 0.5)));
+    proj.k = (float)(0.5 * std::min(w, h) / std::tan(deg2rad(fovDeg * 0.5)));
     ComputeGroundViewOrientation(s_anchor, ps.groundLookYawDeg, ps.groundLookPitchDeg,
                                  proj.viewAz, proj.viewAlt);
 
@@ -1280,7 +1369,7 @@ bool DrawGroundEclipseView(Scene& scene, PanelState& ps, const EclipseEvent& e,
         dl->AddRectFilledMultiColor(ImVec2(p0.x, y0), ImVec2(p1.x, y1),
                                     toCol(c0), toCol(c0), toCol(c1), toCol(c1));
     }
-    const float bodyScale = ComputeGroundBodyScale(ps.groundFovDeg, ps.groundMagnifyBodies);
+    const float bodyScale = ComputeGroundBodyScale(fovDeg, ps.groundMagnifyBodies);
     const double lstDeg = localSiderealDeg(ut, lon);
     float starVis = clamp01f(1.0f - skyLight * 2.4f);
     if (ps.milkyWay)
@@ -1288,7 +1377,7 @@ bool DrawGroundEclipseView(Scene& scene, PanelState& ps, const EclipseEvent& e,
                            ps.milkyWayBrightness);
     if (ps.realStars)
         drawHipparcosStars(dl, proj, p0, p1, starVis, lstDeg, lat, bodyScale,
-                           scene.clock().jd, ps.starDensity, ps.groundFovDeg);
+                           scene.clock().jd, ps.starDensity, fovDeg);
     else
         drawStars(dl, proj, p0, p1, starVis, lstDeg, lat, bodyScale);
     drawGroundConstellations(dl, ps, proj, p0, p1, starVis, lstDeg, lat, scene.clock().jd);
@@ -1298,7 +1387,7 @@ bool DrawGroundEclipseView(Scene& scene, PanelState& ps, const EclipseEvent& e,
     const GroundLighting gLight = ComputeGroundLighting(
         sky.sun.altitudeDeg, sky.sun.azimuthDeg, light,
         sky.moon.altitudeDeg, sky.moon.azimuthDeg,
-        (float)sky.moonIllum, solar ? 0.0f : (float)sky.umbralMagnitude);
+        (float)sky.moonIllum, (solar || freeView) ? 0.0f : (float)sky.umbralMagnitude);
 
     // Clouds drift very gently with wall-clock time (never with celestial rotation).
     const double cloudDriftDeg = std::fmod(ImGui::GetTime() * 0.04, 360.0);
@@ -1310,11 +1399,22 @@ bool DrawGroundEclipseView(Scene& scene, PanelState& ps, const EclipseEvent& e,
     // the horizon, while above-horizon Sun, Moon, planets, and corona are never
     // wrongly blocked by procedural clouds, mountains, or trees.
     const bool targetUp = target.altitudeDeg > -target.radiusDeg;
+    const bool sunUp  = sky.sun.altitudeDeg  > -sky.sun.radiusDeg;
+    const bool moonUp = sky.moon.altitudeDeg > -sky.moon.radiusDeg;
     const float hy = proj.horizonY();
     if (hy > p0.y) {
         dl->PushClipRect(p0, ImVec2(p1.x, std::min(p1.y, hy)), true);
         drawGroundPlanets(dl, scene, ps, proj, p0, p1, skyLight, lstDeg, lat, bodyScale);
-        if (targetUp) {
+        if (freeView) {
+            if (sunUp) {
+                ImVec2 sp = proj.project(sky.sun.azimuthDeg, sky.sun.altitudeDeg);
+                drawOrdinarySun(dl, sky, proj, sp, bodyScale);
+            }
+            if (moonUp) {
+                ImVec2 mp = proj.project(sky.moon.azimuthDeg, sky.moon.altitudeDeg);
+                drawOrdinaryMoon(dl, sky, proj, mp, bodyScale);
+            }
+        } else if (targetUp) {
             ImVec2 tp = proj.project(target.azimuthDeg, target.altitudeDeg);
             if (solar) drawSolarSky(dl, sky, proj, tp, bodyScale);
             else       drawLunarSky(dl, sky, proj, tp, bodyScale);
@@ -1337,7 +1437,9 @@ bool DrawGroundEclipseView(Scene& scene, PanelState& ps, const EclipseEvent& e,
                         std::string(buf) + (followed ? UI(ps, "  最佳观测点", "  best seat")
                                                      : UI(ps, "  本地", "  local"))});
         rows.push_back({UI(ps, "时刻", "Time"), localStamp(nowTd, ps.timezoneHours)});
-        if (solar) {
+        if (freeView) {
+            // Observer and local time only: no eclipse magnitude or phase.
+        } else if (solar) {
             std::snprintf(buf, sizeof(buf), "%.3f", sky.magnitude);
             rows.push_back({UI(ps, "食分", "Magnitude"), buf});
             // A hair under total is not total, and rounding it up to 100%
@@ -1390,7 +1492,7 @@ bool DrawGroundEclipseView(Scene& scene, PanelState& ps, const EclipseEvent& e,
 
         // When the body is under the horizon there is nothing to look at, and
         // saying why is more use than an empty sky.
-        if (!targetUp) {
+        if (!targetUp && !freeView) {
             // Which is not a failure but the ordinary case: most of the planet
             // is facing the wrong way during any given eclipse. Say where the
             // button is rather than leaving an empty sky to be puzzled over.
@@ -1421,7 +1523,7 @@ bool DrawGroundEclipseView(Scene& scene, PanelState& ps, const EclipseEvent& e,
                                    "Drag to look around, pinch to zoom, double-tap to recentre. FOV")
                           : UI(ps, "拖动看四周，滚轮缩放，双击归位。视场",
                                    "Drag to look around, wheel to zoom, double-click to recentre. FOV"),
-                      ps.groundFovDeg);
+                      fovDeg);
         ImVec2 ts = ImGui::CalcTextSize(buf);
         ImVec2 hp{p0.x + UiS(12.0f), p1.y - ts.y - UiS(14.0f)};
         dl->AddRectFilled(ImVec2(hp.x - UiS(8.0f), hp.y - UiS(5.0f)),
@@ -1470,6 +1572,9 @@ bool DrawGroundEclipseView(Scene& scene, PanelState& ps, const EclipseEvent& e,
 }
 
 bool GroundEclipseViewActive(const PanelState& ps) {
+    const bool selected = ps.selectedEclipse >= 0 &&
+                          ps.selectedEclipse < (int)ps.eclipseEvents.size();
+    if (!selected) return ps.groundFreeView;
     return ps.selectedEclipse >= 0 &&
            ps.selectedEclipse < (int)ps.eclipseEvents.size() &&
            ps.vpEclipseView == PanelState::EV_Ground;
@@ -1479,7 +1584,10 @@ void ApplyGroundViewZoom(PanelState& ps, float factor) {
     if (!(factor > 0.0f) || !std::isfinite(factor)) return;
     // Spreading the fingers is factor < 1 and should narrow the field, matching
     // the solar-system camera where the same gesture flies closer.
-    ps.groundFovDeg = std::clamp(ps.groundFovDeg * factor, 0.6f, 110.0f);
+    const bool selected = ps.selectedEclipse >= 0 &&
+                          ps.selectedEclipse < (int)ps.eclipseEvents.size();
+    float& fov = (ps.groundFreeView && !selected) ? ps.freeGroundFovDeg : ps.groundFovDeg;
+    fov = std::clamp(fov * factor, 0.6f, 110.0f);
 }
 
 void SetGroundSkyTexture(unsigned int tex) { g_groundSkyTex = tex; }

@@ -132,11 +132,13 @@ inline void TickPlaybackPolicy(SimClock& clk, PlaybackPolicyState& st,
     if (!hasEclipse) {
         if (st.eclipseDemoActive && !st.eclipseSpeedManual)
             EndEclipseDemoSpeed(clk, st, st.eclipseHoldAtEnd);
-        RestoreGroundSavedSpeed(clk, st);
-        return;
-    }
-
-    if (st.eclipseDemoActive && nowTd > lastTd) {
+        // The free ground view (no eclipse selected) gets the same speed cap
+        // as the eclipse ground view, and leaving it restores the saved rate.
+        if (!groundView) {
+            RestoreGroundSavedSpeed(clk, st);
+            return;
+        }
+    } else if (st.eclipseDemoActive && nowTd > lastTd) {
         EndEclipseDemoSpeed(clk, st, st.eclipseHoldAtEnd);
         // Fall through: if we are still in ground view, the guard below
         // immediately prevents restoring a fast orbital/day-scale rate.
