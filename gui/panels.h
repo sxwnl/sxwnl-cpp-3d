@@ -289,6 +289,14 @@ struct PanelState {
     bool  realStars = true;
     // 0 bright (<=5.0), 1 naked eye (<=6.5, default), 2 deep (<=8.0), 3 all.
     int   starDensity = 1;
+    // Milky Way panorama behind the stars (3-D view and ground view).
+    bool  milkyWay = true;
+    float milkyWayBrightness = 1.0f;   // 0..2
+    // Constellation stick figures and names.
+    bool  constellationLines = true;
+    bool  constellationNames = false;
+    // Star info card: index into hipparcosStars(), -1 = none.
+    int   selectedStar = -1;
     // One-shot trigger to re-anchor the fixed ground camera to the target body.
     bool  groundResetAnchor = false;
 };

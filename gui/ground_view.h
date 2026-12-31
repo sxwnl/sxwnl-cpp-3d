@@ -22,6 +22,9 @@ bool DrawGroundEclipseView(Scene& scene, PanelState& ps, const EclipseEvent& e,
 // True when the 3-D viewport is standing on the ground for the selected eclipse.
 bool GroundEclipseViewActive(const PanelState& ps);
 
+// GL texture of the Milky Way panorama, supplied by the viewport before drawing.
+void SetGroundSkyTexture(unsigned int tex);
+
 // Pinch / wheel zoom for the ground view. `factor` is the same camera pinch
 // factor the solar-system page uses: below 1 when the fingers spread.
 void ApplyGroundViewZoom(PanelState& ps, float factor);

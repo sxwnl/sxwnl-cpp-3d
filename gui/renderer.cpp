@@ -1,5 +1,7 @@
 #include "renderer.h"
 #include "star_catalog.h"
+#include "sky_atlas.h"
+#include "sky_data.h"
 
 // Magnitude limits for the "星空密度" setting (index 3 = whole catalogue).
 static const float kStarMagLimits[4] = {5.0f, 6.5f, 8.0f, 99.0f};
@@ -290,6 +292,67 @@ static const char* kFS_hipstar =
     "  frag = vec4(vColor * vBright, a * vBright);\n"
     "}\n";
 
+
+// Milky Way panorama. A full-screen triangle; each fragment rebuilds the view
+// ray, rotates it from the world frame into J2000 equatorial and then galactic
+// coordinates, and samples the galactic panorama. Drawn additively before the
+// stars so planets (drawn later with depth writes) cover it.
+static const char* kVS_milky =
+    SXWNL_GLSL_VERSION
+    "out vec2 vNdc;\n"
+    "void main(){\n"
+    "  vec2 p = vec2((gl_VertexID == 1) ? 3.0 : -1.0, (gl_VertexID == 2) ? 3.0 : -1.0);\n"
+    "  vNdc = p;\n"
+    "  gl_Position = vec4(p, 0.9999, 1.0);\n"
+    "}\n";
+
+static const char* kFS_milky =
+    SXWNL_GLSL_VERSION
+    "in vec2 vNdc;\n"
+    "uniform mat4 uInvViewProj;\n"
+    "uniform vec3 uWJ0;\n"
+    "uniform vec3 uWJ1;\n"
+    "uniform vec3 uWJ2;\n"
+    "uniform sampler2D uTex;\n"
+    "uniform float uBrightness;\n"
+    "out vec4 frag;\n"
+    "const mat3 kEqToGal = mat3(\n"
+    "  -0.0548755604,  0.4941094279, -0.8676661490,\n"
+    "  -0.8734370902, -0.4448296300, -0.1980763734,\n"
+    "  -0.4838350155,  0.7469822445,  0.4559837762);\n"
+    "void main(){\n"
+    "  vec4 a = uInvViewProj * vec4(vNdc, -1.0, 1.0);\n"
+    "  vec4 b = uInvViewProj * vec4(vNdc,  1.0, 1.0);\n"
+    "  vec3 d = normalize(b.xyz / b.w - a.xyz / a.w);\n"
+    "  vec3 q = vec3(dot(uWJ0, d), dot(uWJ1, d), dot(uWJ2, d));\n"
+    "  vec3 g = kEqToGal * q;\n"
+    "  float l = atan(g.y, g.x);\n"
+    "  float bb = asin(clamp(g.z, -1.0, 1.0));\n"
+    "  float u = 0.5 - l / 6.28318530718;\n"
+    "  float v = 0.5 + bb / 3.14159265359;\n"
+    "  vec3 c = texture(uTex, vec2(u, v)).rgb;\n"
+    "  frag = vec4(c * uBrightness, 1.0);\n"
+    "}\n";
+
+// Constellation stick figures: J2000 directions transformed like the stars.
+static const char* kVS_conline =
+    SXWNL_GLSL_VERSION
+    "layout(location=0) in vec3 aDir;\n"
+    "uniform mat4 uViewProj;\n"
+    "uniform vec3 uCol0;\n"
+    "uniform vec3 uCol1;\n"
+    "uniform vec3 uCol2;\n"
+    "void main(){\n"
+    "  vec3 d = uCol0 * aDir.x + uCol1 * aDir.y + uCol2 * aDir.z;\n"
+    "  gl_Position = uViewProj * vec4(d * 800.0, 1.0);\n"
+    "}\n";
+
+static const char* kFS_conline =
+    SXWNL_GLSL_VERSION
+    "uniform vec4 uColor;\n"
+    "out vec4 frag;\n"
+    "void main(){ frag = uColor; }\n";
+
 // Solar flame particles: spherical emitter, turbulent outward drift, additive.
 static const char* kVS_flame =
     SXWNL_GLSL_VERSION
@@ -415,6 +478,9 @@ bool Renderer::init() {
     lineProg_ = linkProg(kVS_line,   kFS_flat);
     starProg_ = linkProg(kVS_star,   kFS_star);
     hipStarProg_ = linkProg(kVS_hipstar, kFS_hipstar);
+    milkyProg_ = linkProg(kVS_milky, kFS_milky);
+    conLineProg_ = linkProg(kVS_conline, kFS_conline);
+    glGenVertexArrays(1, &milkyVAO_);
     flameProg_ = linkProg(kVS_flame, kFS_flame);
     atmProg_  = linkProg(kVS_sphere, kFS_atm);
 
@@ -744,6 +810,25 @@ void Renderer::wasmOnBounds(bool ok, void* user) {
 // ============================================================================
 void Renderer::loadModels(const std::string& resourceDir, const ProgressFn& onProgress) {
     std::fprintf(stderr, "[renderer] loadModels from: %s\n", resourceDir.c_str());
+
+    // Milky Way panorama (galactic equirectangular, NASA SVS Deep Star Maps 2020).
+#ifdef __EMSCRIPTEN__
+    {
+        Texture* t = TexRequest(std::string(SXWNL_WEB_ASSET_PREFIX) + kMilkyWayTexture);
+        if (t && t->id) milkyTex_ = t->id;
+    }
+#else
+    if (!resourceDir.empty()) {
+        std::string mp = resourceDir + "/" + kMilkyWayTexture;
+        milkyTex_ = loadTexFile(mp.c_str(), false);
+        if (milkyTex_) {
+            glBindTexture(GL_TEXTURE_2D, milkyTex_);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glBindTexture(GL_TEXTURE_2D, 0);
+        }
+    }
+#endif
     auto report = [&](float f, const char* what) { if (onProgress) onProgress(f, what); };
 
 #ifdef __EMSCRIPTEN__
@@ -1760,6 +1845,150 @@ static const EclipsePathSample* nearestSample(
     return best;
 }
 
+
+// ============================================================================
+//  Milky Way panorama and constellation lines (3-D view)
+// ============================================================================
+namespace {
+bool invertMat4(const float* m, float* out) {
+    float inv[16];
+    inv[0] = m[5]*m[10]*m[15] - m[5]*m[11]*m[14] - m[9]*m[6]*m[15] + m[9]*m[7]*m[14] + m[13]*m[6]*m[11] - m[13]*m[7]*m[10];
+    inv[4] = -m[4]*m[10]*m[15] + m[4]*m[11]*m[14] + m[8]*m[6]*m[15] - m[8]*m[7]*m[14] - m[12]*m[6]*m[11] + m[12]*m[7]*m[10];
+    inv[8] = m[4]*m[9]*m[15] - m[4]*m[11]*m[13] - m[8]*m[5]*m[15] + m[8]*m[7]*m[13] + m[12]*m[5]*m[11] - m[12]*m[7]*m[9];
+    inv[12] = -m[4]*m[9]*m[14] + m[4]*m[10]*m[13] + m[8]*m[5]*m[14] - m[8]*m[6]*m[13] - m[12]*m[5]*m[10] + m[12]*m[6]*m[9];
+    inv[1] = -m[1]*m[10]*m[15] + m[1]*m[11]*m[14] + m[9]*m[2]*m[15] - m[9]*m[3]*m[14] - m[13]*m[2]*m[11] + m[13]*m[3]*m[10];
+    inv[5] = m[0]*m[10]*m[15] - m[0]*m[11]*m[14] - m[8]*m[2]*m[15] + m[8]*m[3]*m[14] + m[12]*m[2]*m[11] - m[12]*m[3]*m[10];
+    inv[9] = -m[0]*m[9]*m[15] + m[0]*m[11]*m[13] + m[8]*m[1]*m[15] - m[8]*m[3]*m[13] - m[12]*m[1]*m[11] + m[12]*m[3]*m[9];
+    inv[13] = m[0]*m[9]*m[14] - m[0]*m[10]*m[13] - m[8]*m[1]*m[14] + m[8]*m[2]*m[13] + m[12]*m[1]*m[10] - m[12]*m[2]*m[9];
+    inv[2] = m[1]*m[6]*m[15] - m[1]*m[7]*m[14] - m[5]*m[2]*m[15] + m[5]*m[3]*m[14] + m[13]*m[2]*m[7] - m[13]*m[3]*m[6];
+    inv[6] = -m[0]*m[6]*m[15] + m[0]*m[7]*m[14] + m[4]*m[2]*m[15] - m[4]*m[3]*m[14] - m[12]*m[2]*m[7] + m[12]*m[3]*m[6];
+    inv[10] = m[0]*m[5]*m[15] - m[0]*m[7]*m[13] - m[4]*m[1]*m[15] + m[4]*m[3]*m[13] + m[12]*m[1]*m[7] - m[12]*m[3]*m[5];
+    inv[14] = -m[0]*m[5]*m[14] + m[0]*m[6]*m[13] + m[4]*m[1]*m[14] - m[4]*m[2]*m[13] - m[12]*m[1]*m[6] + m[12]*m[2]*m[5];
+    inv[3] = -m[1]*m[6]*m[11] + m[1]*m[7]*m[10] + m[5]*m[2]*m[11] - m[5]*m[3]*m[10] - m[9]*m[2]*m[7] + m[9]*m[3]*m[6];
+    inv[7] = m[0]*m[6]*m[11] - m[0]*m[7]*m[10] - m[4]*m[2]*m[11] + m[4]*m[3]*m[10] + m[8]*m[2]*m[7] - m[8]*m[3]*m[6];
+    inv[11] = -m[0]*m[5]*m[11] + m[0]*m[7]*m[9] + m[4]*m[1]*m[11] - m[4]*m[3]*m[9] - m[8]*m[1]*m[7] + m[8]*m[3]*m[5];
+    inv[15] = m[0]*m[5]*m[10] - m[0]*m[6]*m[9] - m[4]*m[1]*m[10] + m[4]*m[2]*m[9] + m[8]*m[1]*m[6] - m[8]*m[2]*m[5];
+    float det = m[0]*inv[0] + m[1]*inv[4] + m[2]*inv[8] + m[3]*inv[12];
+    if (std::fabs(det) < 1e-20f) return false;
+    det = 1.0f / det;
+    for (int i = 0; i < 16; ++i) out[i] = inv[i] * det;
+    return true;
+}
+
+// Columns of the rotation taking world directions to J2000 equatorial.
+// Stars use J2000 -> date -> world; invert that (transpose) here.
+void worldToJ2000Matrix(double jd, float out[9]) {
+    double P[9];
+    precessionMatrixJ2000ToDate(jd, P);
+    double M[9];  // J2000 -> world, column c
+    for (int c = 0; c < 3; ++c) {
+        float basis[3] = {c == 0 ? 1.0f : 0.0f, c == 1 ? 1.0f : 0.0f, c == 2 ? 1.0f : 0.0f};
+        double e[3];
+        applyPrecession(P, basis, e);
+        double n = std::sqrt(e[0]*e[0] + e[1]*e[1] + e[2]*e[2]);
+        double ra = std::atan2(e[1], e[0]);
+        double de = std::asin(std::clamp(e[2] / n, -1.0, 1.0));
+        float w[3];
+        equatorialDateToWorld(ra, de, jd, w);
+        M[c*3+0] = w[0]; M[c*3+1] = w[1]; M[c*3+2] = w[2];
+    }
+    // transpose, stored column-major for GL: column c = row c of M
+    for (int c = 0; c < 3; ++c)
+        for (int r = 0; r < 3; ++r)
+            out[c*3+r] = (float)M[r*3+c];
+}
+
+// J2000 -> world columns, same convention as the Hipparcos star shader.
+void j2000ToWorldColumns(double jd, float m[9]) {
+    double P[9];
+    precessionMatrixJ2000ToDate(jd, P);
+    for (int c = 0; c < 3; ++c) {
+        float basis[3] = {c == 0 ? 1.0f : 0.0f, c == 1 ? 1.0f : 0.0f, c == 2 ? 1.0f : 0.0f};
+        double e[3];
+        applyPrecession(P, basis, e);
+        double n = std::sqrt(e[0]*e[0] + e[1]*e[1] + e[2]*e[2]);
+        double ra = std::atan2(e[1], e[0]);
+        double de = std::asin(std::clamp(e[2] / n, -1.0, 1.0));
+        float w[3];
+        equatorialDateToWorld(ra, de, jd, w);
+        m[c*3+0] = w[0]; m[c*3+1] = w[1]; m[c*3+2] = w[2];
+    }
+}
+}  // namespace
+
+void Renderer::drawMilkyWay(const Scene& scene, const gx::Mat4& vp, const gx::OrbitCamera& cam,
+                            const RenderOptions& opt) {
+    (void)cam;
+    if (!opt.milkyWay || milkyTex_ == 0 || milkyProg_ == 0) return;
+    float inv[16];
+    if (!invertMat4(vp.data(), inv)) return;
+    float w2j[9];
+    worldToJ2000Matrix(scene.clock().jd, w2j);
+    glDepthMask(GL_FALSE);
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+    glUseProgram(milkyProg_);
+    glUniformMatrix4fv(glGetUniformLocation(milkyProg_, "uInvViewProj"), 1, GL_FALSE, inv);
+    // Rows of the world -> J2000 rotation (w2j holds the transpose columns).
+    glUniform3f(glGetUniformLocation(milkyProg_, "uWJ0"), w2j[0], w2j[3], w2j[6]);
+    glUniform3f(glGetUniformLocation(milkyProg_, "uWJ1"), w2j[1], w2j[4], w2j[7]);
+    glUniform3f(glGetUniformLocation(milkyProg_, "uWJ2"), w2j[2], w2j[5], w2j[8]);
+    glUniform1f(glGetUniformLocation(milkyProg_, "uBrightness"),
+                std::clamp(opt.milkyWayBrightness, 0.0f, 3.0f) * 0.85f);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, milkyTex_);
+    glUniform1i(glGetUniformLocation(milkyProg_, "uTex"), 0);
+    glBindVertexArray(milkyVAO_);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindVertexArray(0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glDisable(GL_BLEND);
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_TRUE);
+}
+
+void Renderer::drawConstellationLines(const Scene& scene, const gx::Mat4& vp, const RenderOptions& opt) {
+    if (!opt.constellationLines || conLineProg_ == 0) return;
+    if (conLineVAO_ == 0) {
+        std::vector<float> v;
+        v.reserve((size_t)kSkyLineCount * 6);
+        for (int i = 0; i < kSkyLineCount; ++i) {
+            double a[3], b[3];
+            skyLineEndpoint(kSkyLines[i].a, a);
+            skyLineEndpoint(kSkyLines[i].b, b);
+            for (int k = 0; k < 3; ++k) v.push_back((float)a[k]);
+            for (int k = 0; k < 3; ++k) v.push_back((float)b[k]);
+        }
+        conLineVerts_ = (int)(v.size() / 3);
+        glGenVertexArrays(1, &conLineVAO_);
+        glGenBuffers(1, &conLineVBO_);
+        glBindVertexArray(conLineVAO_);
+        glBindBuffer(GL_ARRAY_BUFFER, conLineVBO_);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(v.size() * sizeof(float)), v.data(), GL_STATIC_DRAW);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
+        glEnableVertexAttribArray(0);
+        glBindVertexArray(0);
+    }
+    if (conLineVerts_ <= 0) return;
+    float m[9];
+    j2000ToWorldColumns(scene.clock().jd, m);
+    glDepthMask(GL_FALSE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glUseProgram(conLineProg_);
+    glUniformMatrix4fv(glGetUniformLocation(conLineProg_, "uViewProj"), 1, GL_FALSE, vp.data());
+    glUniform3f(glGetUniformLocation(conLineProg_, "uCol0"), m[0], m[1], m[2]);
+    glUniform3f(glGetUniformLocation(conLineProg_, "uCol1"), m[3], m[4], m[5]);
+    glUniform3f(glGetUniformLocation(conLineProg_, "uCol2"), m[6], m[7], m[8]);
+    glUniform4f(glGetUniformLocation(conLineProg_, "uColor"), 0.42f, 0.62f, 0.95f, 0.55f);
+    glBindVertexArray(conLineVAO_);
+    glDrawArrays(GL_LINES, 0, conLineVerts_);
+    glBindVertexArray(0);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+}
+
 // ============================================================================
 // Render the main solar-system scene into the FBO.
 // ============================================================================
@@ -1785,6 +2014,7 @@ void Renderer::render(const Scene& scene, const gx::OrbitCamera& cam,
     gx::Vec3 billboardRight = gx::normalize(gx::cross(viewForward, gx::Vec3{0.0f, 1.0f, 0.0f}));
     if (gx::length(billboardRight) < 1e-4f) billboardRight = {1.0f, 0.0f, 0.0f};
     gx::Vec3 billboardUp = gx::normalize(gx::cross(billboardRight, viewForward));
+    drawMilkyWay(scene, vp, cam, opt);
     const bool useRealStars = opt.realStars && hipStarCount_ > 0 && hipStarProg_ != 0;
     if (useRealStars) {
         int level = std::clamp(opt.starDensity, 0, 3);
@@ -1838,6 +2068,8 @@ void Renderer::render(const Scene& scene, const gx::OrbitCamera& cam,
         glDepthMask(GL_TRUE);
         glDisable(GL_BLEND);
     }
+
+    drawConstellationLines(scene, vp, opt);
 
     const bool eclipseFocus = eclipse && eclipse->active && eclipse->focus;
     if (opt.showGravityGrid && !eclipseFocus) {

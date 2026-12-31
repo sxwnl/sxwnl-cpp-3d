@@ -58,6 +58,7 @@ COPY_AS_IS = [
     "world_b.bin",
     "fonts/NotoSansSymbols-Astro.ttf",
     "planet/tex/8k_saturn_ring_UV-mapped.png",
+    "sky/milkyway_gal_2k.jpg",
 ]
 
 # Continuous-tone maps. PNG sources become JPEG; 8K sources are resized.

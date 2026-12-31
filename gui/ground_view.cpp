@@ -1,6 +1,9 @@
 #include "ground_view.h"
 #include "ground_scene.h"
 #include "star_catalog.h"
+#include "sky_atlas.h"
+#include "sky_data.h"
+#include "gles/gl_compat.h"
 
 #include <algorithm>
 #include <cmath>
@@ -229,6 +232,182 @@ void eqToHoriz(double raRad, double decRad, double lstRad, double latRad,
     if (az < 0.0) az += 360.0;
     outAzDeg = az;
     outAltDeg = alt * 180.0 / kPI;
+}
+
+
+unsigned int g_groundSkyTex = 0;
+
+void groundBlendAdditive(const ImDrawList*, const ImDrawCmd*) {
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+}
+void groundBlendNormal(const ImDrawList*, const ImDrawCmd*) {
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+}
+
+// Inverse of SkyProjection::project: screen point -> azimuth / altitude.
+bool unprojectSky(const SkyProjection& proj, ImVec2 p, double& azDeg, double& altDeg) {
+    double X = (p.x - proj.centre.x) / proj.k;
+    double Y = (proj.centre.y - p.y) / proj.k;
+    double va = deg2rad(proj.viewAlt), vaz = deg2rad(proj.viewAz);
+    double fx = std::cos(va) * std::cos(vaz), fy = std::cos(va) * std::sin(vaz), fz = std::sin(va);
+    double rx = -std::sin(vaz), ry = std::cos(vaz);
+    double ux = -std::sin(va) * std::cos(vaz), uy = -std::sin(va) * std::sin(vaz), uz = std::cos(va);
+    double dx = fx + rx * X + ux * Y;
+    double dy = fy + ry * X + uy * Y;
+    double dz = fz + uz * Y;
+    double n = std::sqrt(dx*dx + dy*dy + dz*dz);
+    if (n < 1e-12) return false;
+    dx /= n; dy /= n; dz /= n;
+    altDeg = std::asin(std::clamp(dz, -1.0, 1.0)) * 180.0 / kPI;
+    azDeg = std::atan2(dy, dx) * 180.0 / kPI;
+    if (azDeg < 0) azDeg += 360.0;
+    return true;
+}
+
+// Horizontal -> equatorial of date.
+void horizToEq(double azDeg, double altDeg, double lstRad, double latRad,
+               double& raRad, double& decRad) {
+    double az = deg2rad(azDeg), alt = deg2rad(altDeg);
+    double sinDec = std::sin(alt) * std::sin(latRad) + std::cos(alt) * std::cos(latRad) * std::cos(az);
+    sinDec = std::clamp(sinDec, -1.0, 1.0);
+    double dec = std::asin(sinDec);
+    double cosDec = std::cos(dec);
+    double sinH = -std::sin(az) * std::cos(alt);
+    double cosH = (std::sin(alt) - std::sin(latRad) * sinDec) / std::max(1e-9, std::cos(latRad));
+    if (cosDec > 1e-9) { sinH /= cosDec; cosH /= cosDec; }
+    double H = std::atan2(sinH, cosH);
+    double ra = lstRad - H;
+    raRad = ra;
+    decRad = dec;
+}
+
+// Screen point -> J2000 equatorial unit vector.
+void screenToJ2000(const SkyProjection& proj, ImVec2 p, double lstDeg, double latDeg,
+                   double jd, double out[3]) {
+    double az, alt;
+    if (!unprojectSky(proj, p, az, alt)) { out[0] = 1; out[1] = 0; out[2] = 0; return; }
+    double ra, dec;
+    horizToEq(az, alt, deg2rad(lstDeg), deg2rad(latDeg), ra, dec);
+    double d[3] = {std::cos(dec)*std::cos(ra), std::cos(dec)*std::sin(ra), std::sin(dec)};
+    skyDateToJ2000(jd, d, out);
+}
+
+void drawGroundMilkyWay(ImDrawList* dl, const SkyProjection& proj, ImVec2 p0, ImVec2 p1,
+                        float visibility, double lstDeg, double latDeg, double jd,
+                        float brightness) {
+    if (g_groundSkyTex == 0 || visibility <= 0.01f || brightness <= 0.01f) return;
+    const float hy = proj.horizonY();
+    ImVec2 c1 = p1;
+    if (hy < p0.y) return;                 // horizon above the view: sky only below? horizon row
+    c1.y = std::min(p1.y, hy);
+    if (c1.y <= p0.y + 1.0f) return;
+
+    const int nx = 48, ny = 32;
+    dl->PushClipRect(p0, c1, true);
+    dl->AddCallback(groundBlendAdditive, nullptr);
+    dl->PushTexture(ImTextureRef((ImTextureID)(intptr_t)g_groundSkyTex));
+    const int a = (int)std::lround(clamp01f(visibility * brightness) * 255.0f);
+    const ImU32 col = IM_COL32(255, 255, 255, a);
+    for (int j = 0; j < ny; ++j) {
+        float y0 = p0.y + (c1.y - p0.y) * j / ny;
+        float y1 = p0.y + (c1.y - p0.y) * (j + 1) / ny;
+        for (int i = 0; i < nx; ++i) {
+            float x0 = p0.x + (p1.x - p0.x) * i / nx;
+            float x1 = p0.x + (p1.x - p0.x) * (i + 1) / nx;
+            ImVec2 q[4] = {ImVec2(x0, y0), ImVec2(x1, y0), ImVec2(x1, y1), ImVec2(x0, y1)};
+            ImVec2 uv[4];
+            double uu[4], vv[4];
+            for (int k = 0; k < 4; ++k) {
+                double v[3];
+                screenToJ2000(proj, q[k], lstDeg, latDeg, jd, v);
+                double l, b;
+                j2000ToGalactic(v, l, b);
+                galacticToPanoramaUV(l, b, uu[k], vv[k]);
+            }
+            // unwrap u across the seam
+            double umin = std::min(std::min(uu[0], uu[1]), std::min(uu[2], uu[3]));
+            double umax = std::max(std::max(uu[0], uu[1]), std::max(uu[2], uu[3]));
+            if (umax - umin > 0.5) {
+                for (int k = 0; k < 4; ++k) if (uu[k] < 0.5) uu[k] += 1.0;
+            }
+            for (int k = 0; k < 4; ++k) uv[k] = ImVec2((float)uu[k], (float)vv[k]);
+            dl->PrimReserve(6, 4);
+            ImDrawIdx base = (ImDrawIdx)dl->_VtxCurrentIdx;
+            for (int k = 0; k < 4; ++k) dl->PrimWriteVtx(q[k], uv[k], col);
+            dl->PrimWriteIdx(base); dl->PrimWriteIdx(base + 1); dl->PrimWriteIdx(base + 2);
+            dl->PrimWriteIdx(base); dl->PrimWriteIdx(base + 2); dl->PrimWriteIdx(base + 3);
+        }
+    }
+    dl->PopTexture();
+    dl->AddCallback(groundBlendNormal, nullptr);
+    dl->PopClipRect();
+}
+
+// J2000 direction -> horizontal, using precession to date.
+bool j2000ToHoriz(const double v[3], double jd, double lstDeg, double latDeg,
+                  double& az, double& alt) {
+    double P[9];
+    precessionMatrixJ2000ToDate(jd, P);
+    float f[3] = {(float)v[0], (float)v[1], (float)v[2]};
+    double e[3];
+    applyPrecession(P, f, e);
+    double ra = std::atan2(e[1], e[0]);
+    double dec = std::asin(std::clamp(e[2], -1.0, 1.0));
+    eqToHoriz(ra, dec, deg2rad(lstDeg), deg2rad(latDeg), az, alt);
+    return true;
+}
+
+void drawGroundConstellations(ImDrawList* dl, const PanelState& ps, const SkyProjection& proj,
+                              ImVec2 p0, ImVec2 p1, float visibility, double lstDeg,
+                              double latDeg, double jd) {
+    if (visibility <= 0.02f) return;
+    const float hy = proj.horizonY();
+    if (hy <= p0.y) return;
+    dl->PushClipRect(p0, ImVec2(p1.x, std::min(p1.y, hy)), true);
+    if (ps.constellationLines) {
+        ImU32 col = IM_COL32(120, 165, 235, (int)(visibility * 150.0f));
+        for (int i = 0; i < kSkyLineCount; ++i) {
+            double a[3], b[3];
+            skyLineEndpoint(kSkyLines[i].a, a);
+            skyLineEndpoint(kSkyLines[i].b, b);
+            double az0, alt0, az1, alt1;
+            j2000ToHoriz(a, jd, lstDeg, latDeg, az0, alt0);
+            j2000ToHoriz(b, jd, lstDeg, latDeg, az1, alt1);
+            if (alt0 < 0.0 && alt1 < 0.0) continue;
+            // clip to horizon by interpolation in direction space
+            if (alt0 < 0.0 || alt1 < 0.0) continue;  // simple: drop segments crossing the horizon
+            auto visible = [&](double az) {
+                double d = az - proj.viewAz;
+                while (d < -180) d += 360;
+                while (d > 180) d -= 360;
+                return !(std::fabs(d) > 89.0 && proj.viewAlt < 70.0);
+            };
+            if (!visible(az0) || !visible(az1)) continue;
+            ImVec2 s0 = proj.project(az0, alt0);
+            ImVec2 s1 = proj.project(az1, alt1);
+            dl->AddLine(s0, s1, col, 1.2f);
+        }
+    }
+    if (ps.constellationNames) {
+        for (int c = 0; c < kSkyConstellationCount; ++c) {
+            double v[3] = {kSkyLabelDir[c][0], kSkyLabelDir[c][1], kSkyLabelDir[c][2]};
+            if (v[0] == 0 && v[1] == 0 && v[2] == 0) continue;
+            double az, alt;
+            j2000ToHoriz(v, jd, lstDeg, latDeg, az, alt);
+            if (alt < 1.0) continue;
+            double d = az - proj.viewAz;
+            while (d < -180) d += 360;
+            while (d > 180) d -= 360;
+            if (std::fabs(d) > 89.0 && proj.viewAlt < 70.0) continue;
+            ImVec2 sp = proj.project(az, alt);
+            if (sp.x < p0.x || sp.x > p1.x || sp.y < p0.y || sp.y > p1.y) continue;
+            const char* name = ps.useChinese ? kSkyConstellations[c].zh : kSkyConstellations[c].en;
+            ImVec2 ts = ImGui::CalcTextSize(name);
+            dl->AddText(ImVec2(sp.x - ts.x * 0.5f, sp.y - ts.y * 0.5f),
+                        IM_COL32(170, 200, 240, (int)(visibility * 210.0f)), name);
+        }
+    }
+    dl->PopClipRect();
 }
 
 // Background stars placed on the celestial sphere (fixed RA/Dec) so they wheel
@@ -966,11 +1145,15 @@ bool DrawGroundEclipseView(Scene& scene, PanelState& ps, const EclipseEvent& e,
     const float bodyScale = ComputeGroundBodyScale(ps.groundFovDeg, ps.groundMagnifyBodies);
     const double lstDeg = localSiderealDeg(ut, lon);
     float starVis = clamp01f(1.0f - skyLight * 2.4f);
+    if (ps.milkyWay)
+        drawGroundMilkyWay(dl, proj, p0, p1, starVis, lstDeg, lat, scene.clock().jd,
+                           ps.milkyWayBrightness);
     if (ps.realStars)
         drawHipparcosStars(dl, proj, p0, p1, starVis, lstDeg, lat, bodyScale,
                            scene.clock().jd, ps.starDensity, ps.groundFovDeg);
     else
         drawStars(dl, proj, p0, p1, starVis, lstDeg, lat, bodyScale);
+    drawGroundConstellations(dl, ps, proj, p0, p1, starVis, lstDeg, lat, scene.clock().jd);
 
     // ---- Procedural ground scene & clouds ----------------------------------
     const GroundSceneMesh& gMesh = cachedGroundScene(ps.groundScene);
@@ -1109,6 +1292,42 @@ bool DrawGroundEclipseView(Scene& scene, PanelState& ps, const EclipseEvent& e,
         dl->AddText(hp, IM_COL32(150, 178, 208, 210), buf);
     }
 
+
+    // ---- Pick a bright star ------------------------------------------------
+    if (hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+        ImVec2 dd = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left);
+        if (dd.x * dd.x + dd.y * dd.y < 25.0f && starVis > 0.05f) {
+            const auto& cat = hipparcosStars();
+            static const float kLimits[4] = {5.0f, 6.5f, 8.0f, 99.0f};
+            int density = std::clamp(ps.starDensity, 0, 3);
+            int n = ps.realStars ? (density >= 3 ? (int)cat.size()
+                                    : std::min((int)cat.size(), hipparcosCountToMag(kLimits[density])))
+                                 : 0;
+            // Prefer named / bright stars: search up to naked-eye limit at least.
+            if (ps.realStars && n < hipparcosCountToMag(6.5f)) n = std::min((int)cat.size(), hipparcosCountToMag(6.5f));
+            float best = 14.0f;
+            int bestIdx = -1;
+            ImVec2 m = io.MousePos;
+            for (int i = 0; i < n; ++i) {
+                const CatalogStar& st = cat[(size_t)i];
+                if (st.mag > 6.5f) break;
+                double v[3] = {st.dir[0], st.dir[1], st.dir[2]};
+                double az, alt;
+                j2000ToHoriz(v, scene.clock().jd, lstDeg, lat, az, alt);
+                if (alt < 0.2) continue;
+                double dAz = az - proj.viewAz;
+                while (dAz < -180) dAz += 360;
+                while (dAz > 180) dAz -= 360;
+                if (std::fabs(dAz) > 89.0 && proj.viewAlt < 70.0) continue;
+                ImVec2 sp = proj.project(az, alt);
+                float dx = sp.x - m.x, dy = sp.y - m.y;
+                float d = std::sqrt(dx*dx + dy*dy);
+                if (d < best) { best = d; bestIdx = i; }
+            }
+            if (bestIdx >= 0) ps.selectedStar = bestIdx;
+        }
+    }
+
     return true;
 }
 
@@ -1124,5 +1343,7 @@ void ApplyGroundViewZoom(PanelState& ps, float factor) {
     // the solar-system camera where the same gesture flies closer.
     ps.groundFovDeg = std::clamp(ps.groundFovDeg * factor, 0.6f, 110.0f);
 }
+
+void SetGroundSkyTexture(unsigned int tex) { g_groundSkyTex = tex; }
 
 } // namespace sx

@@ -32,6 +32,11 @@ struct RenderOptions {
     bool realStars = true;
     // 0: bright stars (<=5.0), 1: naked eye (<=6.5, default), 2: deep (<=8.0), 3: all.
     int  starDensity = 1;
+    // Milky Way panorama behind the stars (3-D view).
+    bool  milkyWay = true;
+    float milkyWayBrightness = 1.0f;
+    // Constellation stick figures in the 3-D view.
+    bool constellationLines = true;
 };
 
 // Eclipse geometry laid into the solar-system scene: the shadow cone from
@@ -149,6 +154,9 @@ public:
     int loadedMeshes()   const { return loadedMeshes_; }
     int loadedTextures() const { return loadedTextures_; }
 
+    // GL texture of the Milky Way panorama (0 if unavailable).
+    unsigned int milkyWayTexture() const { return milkyTex_; }
+
 private:
     // FBO helpers.
     void ensureFBO();
@@ -197,6 +205,17 @@ private:
 
     // Hipparcos background: dir(3)+corner(2)+size px(1)+brightness(1)+rgb(3).
     unsigned int hipStarProg_ = 0;
+
+    // Milky Way panorama + constellation lines (3-D view).
+    unsigned int milkyProg_ = 0;
+    unsigned int milkyVAO_ = 0;
+    unsigned int milkyTex_ = 0;
+    unsigned int conLineProg_ = 0;
+    unsigned int conLineVAO_ = 0, conLineVBO_ = 0;
+    int conLineVerts_ = 0;
+    void drawMilkyWay(const Scene& scene, const gx::Mat4& vp, const gx::OrbitCamera& cam,
+                      const RenderOptions& opt);
+    void drawConstellationLines(const Scene& scene, const gx::Mat4& vp, const RenderOptions& opt);
     unsigned int hipStarVAO_ = 0, hipStarVBO_ = 0;
     int hipStarCount_ = 0;
     int hipStarCum_[4] = {0, 0, 0, 0};  // stars within each density limit

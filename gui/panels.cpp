@@ -1,5 +1,8 @@
 #include "panels.h"
 #include "ground_view.h"
+#include "sky_atlas.h"
+#include "sky_data.h"
+#include "star_catalog.h"
 #include "playback_policy.h"
 
 #include <algorithm>
@@ -24,6 +27,9 @@
 #include "../mylib/lat_lon_data.h"
 
 namespace sx {
+static void DrawStarInfoCard(PanelState& ps, ImVec2 origin, float w, float h);
+static int PickStar3D(const Scene& scene, const PanelState& ps, const Renderer& renderer, ImVec2 origin, float w, float h, ImVec2 mouse);
+static void DrawConstellationNames3D(const Scene& scene, const PanelState& ps, const Renderer& renderer, ImVec2 origin, float w, float h);
 
 static const double kPI  = 3.14159265358979323846;
 static const double kJ2K = 2451545.0;
@@ -2570,6 +2576,14 @@ void DrawDisplaySettings(Scene& scene, RenderOptions& ropt, PanelState& ps) {
             ImGui::EndCombo();
         }
     }
+    ImGui::Checkbox(UI(ps, "银河背景", "Milky Way background"), &ps.milkyWay);
+    if (ps.milkyWay) {
+        ImGui::TextDisabled("%s", UI(ps, "银河亮度", "Milky Way brightness"));
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::SliderFloat("##milky_brightness", &ps.milkyWayBrightness, 0.0f, 2.0f, "%.2f");
+    }
+    ImGui::Checkbox(UI(ps, "星座连线", "Constellation lines"), &ps.constellationLines);
+    ImGui::Checkbox(UI(ps, "星座名称", "Constellation names"), &ps.constellationNames);
 
     if (!ps.mobileShell) {
         ImGui::Spacing();
@@ -3376,6 +3390,10 @@ void DrawViewportContent(Renderer& renderer, Scene& scene, gx::OrbitCamera& cam,
     }
     ropt.realStars = ps.realStars;
     ropt.starDensity = ps.starDensity;
+    ropt.milkyWay = ps.milkyWay;
+    ropt.milkyWayBrightness = ps.milkyWayBrightness;
+    ropt.constellationLines = ps.constellationLines;
+    SetGroundSkyTexture(renderer.milkyWayTexture());
     renderer.render(scene, cam, ropt, eclipseOverlay.active ? &eclipseOverlay : nullptr);
 
     ImVec2 origin = ImGui::GetCursorScreenPos();
@@ -3407,6 +3425,7 @@ void DrawViewportContent(Renderer& renderer, Scene& scene, gx::OrbitCamera& cam,
                               viewportHovered, topInset);
         DrawViewportClockBadge(scene, ps, origin);
         DrawEclipsePills(scene, ps, selected, pills);
+        DrawStarInfoCard(ps, origin, (float)w, (float)h);
         return;
     }
 
@@ -3521,6 +3540,13 @@ void DrawViewportContent(Renderer& renderer, Scene& scene, gx::OrbitCamera& cam,
             ImVec2 dd = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left);
             if (dd.x*dd.x + dd.y*dd.y < 25.0f) {
                 int hit = hitBodyAtMouse();
+                if (hit == -1) {
+                    int star = PickStar3D(scene, ps, renderer, origin, (float)w, (float)h, io.MousePos);
+                    if (star >= 0) ps.selectedStar = star;
+                    else ps.selectedStar = -1;
+                } else {
+                    ps.selectedStar = -1;
+                }
                 if (hit != -1) {
                     selectHit(hit, false);
                     if (hit != kPickMoon) {
@@ -3548,6 +3574,9 @@ void DrawViewportContent(Renderer& renderer, Scene& scene, gx::OrbitCamera& cam,
             }
         }
     }
+
+    DrawConstellationNames3D(scene, ps, renderer, origin, (float)w, (float)h);
+    DrawStarInfoCard(ps, origin, (float)w, (float)h);
 
     // Body labels and viewport overlays.
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -3607,6 +3636,137 @@ void DrawViewportContent(Renderer& renderer, Scene& scene, gx::OrbitCamera& cam,
         dl->AddText(ImVec2(pos.x + pad.x, pos.y + pad.y),
                     IM_COL32(138, 214, 154, 210), buf);
     }
+}
+
+
+static void DrawConstellationNames3D(const Scene& scene, const PanelState& ps, const Renderer& renderer,
+                                     ImVec2 origin, float w, float h) {
+    if (!ps.constellationNames) return;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    double P[9];
+    precessionMatrixJ2000ToDate(scene.clock().jd, P);
+    for (int c = 0; c < kSkyConstellationCount; ++c) {
+        float f[3] = {kSkyLabelDir[c][0], kSkyLabelDir[c][1], kSkyLabelDir[c][2]};
+        if (f[0] == 0 && f[1] == 0 && f[2] == 0) continue;
+        double e[3];
+        applyPrecession(P, f, e);
+        double n = std::sqrt(e[0]*e[0] + e[1]*e[1] + e[2]*e[2]);
+        double ra = std::atan2(e[1], e[0]);
+        double de = std::asin(std::clamp(e[2] / n, -1.0, 1.0));
+        float wv[3];
+        equatorialDateToWorld(ra, de, scene.clock().jd, wv);
+        float sx, sy;
+        if (!gx::projectToScreen(renderer.viewProj(), gx::Vec3{wv[0]*800.0f, wv[1]*800.0f, wv[2]*800.0f},
+                                 w, h, sx, sy)) continue;
+        if (sx < 0 || sy < 0 || sx > w || sy > h) continue;
+        const char* name = ps.useChinese ? kSkyConstellations[c].zh : kSkyConstellations[c].en;
+        ImVec2 ts = ImGui::CalcTextSize(name);
+        ImVec2 pos(origin.x + sx - ts.x * 0.5f, origin.y + sy - ts.y * 0.5f);
+        dl->AddText(ImVec2(pos.x + 1, pos.y + 1), IM_COL32(0, 0, 0, 160), name);
+        dl->AddText(pos, IM_COL32(170, 200, 245, 220), name);
+    }
+}
+
+static int PickStar3D(const Scene& scene, const PanelState& ps, const Renderer& renderer,
+                      ImVec2 origin, float w, float h, ImVec2 mouse) {
+    if (!ps.realStars) return -1;
+    const auto& cat = hipparcosStars();
+    int n = std::min((int)cat.size(), hipparcosCountToMag(6.5f));
+    double P[9];
+    precessionMatrixJ2000ToDate(scene.clock().jd, P);
+    float best = 12.0f;
+    int bestIdx = -1;
+    for (int i = 0; i < n; ++i) {
+        const CatalogStar& st = cat[(size_t)i];
+        double e[3];
+        applyPrecession(P, st.dir, e);
+        double nn = std::sqrt(e[0]*e[0] + e[1]*e[1] + e[2]*e[2]);
+        double ra = std::atan2(e[1], e[0]);
+        double de = std::asin(std::clamp(e[2] / nn, -1.0, 1.0));
+        float wv[3];
+        equatorialDateToWorld(ra, de, scene.clock().jd, wv);
+        float sx, sy;
+        if (!gx::projectToScreen(renderer.viewProj(), gx::Vec3{wv[0]*800.0f, wv[1]*800.0f, wv[2]*800.0f},
+                                 w, h, sx, sy)) continue;
+        float dx = origin.x + sx - mouse.x, dy = origin.y + sy - mouse.y;
+        float d = std::sqrt(dx*dx + dy*dy);
+        // Prefer brighter stars when distances are similar.
+        d += st.mag * 0.15f;
+        if (d < best) { best = d; bestIdx = i; }
+    }
+    return bestIdx;
+}
+
+static void DrawStarInfoCard(PanelState& ps, ImVec2 origin, float w, float h) {
+    if (ps.selectedStar < 0) return;
+    StarInfo info;
+    if (!starInfo(ps.selectedStar, info)) { ps.selectedStar = -1; return; }
+    const float pad = 10.0f;
+    float cardW = std::min(w - pad * 2.0f, std::max(240.0f, ImGui::GetFontSize() * 17.0f));
+    ImGui::SetNextWindowPos(ImVec2(origin.x + pad, origin.y + h - pad), ImGuiCond_Always, ImVec2(0.0f, 1.0f));
+    ImGui::SetNextWindowSize(ImVec2(cardW, 0.0f));
+    ImGui::SetNextWindowBgAlpha(0.88f);
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                             ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize |
+                             ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
+    if (ImGui::Begin("##star_info_card", nullptr, flags)) {
+        const char* zh = info.zhName && info.zhName[0] ? info.zhName : nullptr;
+        const char* en = info.iauName && info.iauName[0] ? info.iauName : nullptr;
+        if (ps.useChinese && zh) ImGui::TextUnformatted(zh);
+        else if (en) ImGui::TextUnformatted(en);
+        else {
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "HIP %d", info.hip);
+            ImGui::TextUnformatted(buf);
+        }
+        ImGui::SameLine(cardW - ImGui::GetFontSize() * 2.2f);
+        if (ImGui::SmallButton(UI(ps, "关闭", "Close"))) ps.selectedStar = -1;
+        if (ps.useChinese && zh && en) ImGui::TextDisabled("%s", en);
+        if (!ps.useChinese && zh) ImGui::TextDisabled("%s", zh);
+
+        ImGui::Separator();
+        auto row = [&](const char* k, const char* v) {
+            ImGui::TextDisabled("%s", k);
+            ImGui::SameLine(ImGui::GetFontSize() * 6.5f);
+            ImGui::TextUnformatted(v);
+        };
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), "%d", info.hip);
+        row(UI(ps, "HIP 编号", "HIP number"), buf);
+        std::snprintf(buf, sizeof(buf), "%.2f", info.mag);
+        row(UI(ps, "星等", "Magnitude"), buf);
+        std::snprintf(buf, sizeof(buf), "%+.3f", info.bv);
+        row("B-V", buf);
+        if (info.constellation >= 0) {
+            const SkyConstellationInfo& c = kSkyConstellations[info.constellation];
+            std::snprintf(buf, sizeof(buf), "%s (%s)", ps.useChinese ? c.zh : c.en, c.abbr);
+            row(UI(ps, "星座", "Constellation"), buf);
+        }
+        double ra = info.raDeg / 15.0;
+        int rh = (int)ra; double rm = (ra - rh) * 60.0;
+        int rmi = (int)rm; double rs = (rm - rmi) * 60.0;
+        double ad = std::fabs(info.decDeg);
+        int dd = (int)ad; double dm = (ad - dd) * 60.0;
+        int dmi = (int)dm; double ds = (dm - dmi) * 60.0;
+        std::snprintf(buf, sizeof(buf), "%02dh %02dm %04.1fs", rh, rmi, rs);
+        row(UI(ps, "赤经 J2000", "RA J2000"), buf);
+        std::snprintf(buf, sizeof(buf), "%c%02d° %02d′ %04.1f″", info.decDeg < 0 ? '-' : '+', dd, dmi, ds);
+        row(UI(ps, "赤纬 J2000", "Dec J2000"), buf);
+        if (info.spectral && info.spectral[0])
+            row(UI(ps, "光谱型", "Spectral type"), info.spectral);
+        if (info.hasParallax && info.parallaxMas > 0.5f) {
+            double pc = 1000.0 / info.parallaxMas;
+            double ly = pc * 3.2615638;
+            if (ly < 100.0) std::snprintf(buf, sizeof(buf), "%.1f 光年", ly);
+            else std::snprintf(buf, sizeof(buf), "%.0f 光年", ly);
+            if (!ps.useChinese) {
+                if (ly < 100.0) std::snprintf(buf, sizeof(buf), "%.1f ly", ly);
+                else std::snprintf(buf, sizeof(buf), "%.0f ly", ly);
+            }
+            row(UI(ps, "距离", "Distance"), buf);
+        }
+    }
+    ImGui::End();
 }
 
 void DrawViewportPanel(Renderer& renderer, Scene& scene, gx::OrbitCamera& cam,
@@ -3761,6 +3921,10 @@ void LoadAppSettings(RenderOptions& ropt, PanelState& ps) {
         else if (key == "groundMagnifyBodies") ps.groundMagnifyBodies = parseBool(val, ps.groundMagnifyBodies);
         else if (key == "realStars")         ps.realStars = parseBool(val, ps.realStars);
         else if (key == "starDensity")       ps.starDensity = parseInt(val, ps.starDensity);
+        else if (key == "milkyWay")          ps.milkyWay = parseBool(val, ps.milkyWay);
+        else if (key == "milkyWayBrightness") ps.milkyWayBrightness = parseFloat(val, ps.milkyWayBrightness);
+        else if (key == "constellationLines") ps.constellationLines = parseBool(val, ps.constellationLines);
+        else if (key == "constellationNames") ps.constellationNames = parseBool(val, ps.constellationNames);
         else if (key == "mobilePage")        ps.mobilePage = parseInt(val, ps.mobilePage);
         else if (key == "mobileSheetOpen")   ps.mobileSheetOpen = parseBool(val, ps.mobileSheetOpen);
         else if (key == "uiLayoutMode")      ps.uiLayoutMode = parseInt(val, ps.uiLayoutMode);
@@ -3826,6 +3990,10 @@ void SaveAppSettings(const RenderOptions& ropt, const PanelState& ps) {
     out << "groundMagnifyBodies=" << (ps.groundMagnifyBodies ? 1 : 0) << "\n";
     out << "realStars=" << (ps.realStars ? 1 : 0) << "\n";
     out << "starDensity=" << std::clamp(ps.starDensity, 0, 3) << "\n";
+    out << "milkyWay=" << (ps.milkyWay ? 1 : 0) << "\n";
+    out << "milkyWayBrightness=" << std::clamp(ps.milkyWayBrightness, 0.0f, 2.0f) << "\n";
+    out << "constellationLines=" << (ps.constellationLines ? 1 : 0) << "\n";
+    out << "constellationNames=" << (ps.constellationNames ? 1 : 0) << "\n";
     out << "mobilePage=" << ps.mobilePage << "\n";
     out << "mobileSheetOpen=" << (ps.mobileSheetOpen ? 1 : 0) << "\n";
     out << "uiLayoutMode=" << ClampUiLayoutMode(ps.uiLayoutMode) << "\n";

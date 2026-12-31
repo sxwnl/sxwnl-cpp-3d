@@ -548,6 +548,16 @@ sxwnl-cpp/
 - 生成脚本：`tools/gen_hipparcos.py`，输出 `gui/hipparcos_data.cpp`。每颗星 12 字节：J2000.0 赤经、赤纬、V 星等（缺失时用 Hp）、B−V（缺失时取 0.65）。星表历元为 J1991.25，已用自行推到 J2000.0。
 - 行星位置是当日平春分点/黄道，渲染时用 IAU 1976 岁差把 J2000 恒星方向转到当日春分点，避免星空与行星错位。
 - 默认显示到 6.5 等（约 8870 颗）。「显示设置」里的「真实星空 (Hipparcos)」默认开启，关闭后回到原来的随机星空；「星空密度」可选亮星（≤5.0 等）、肉眼（≤6.5 等）、深空（≤8.0 等）和全部。
-- 本次没有加入银河背景贴图。
+- 银河背景贴图：NASA Scientific Visualization Studio「Deep Star Maps 2020」的 `milkyway_2020_4k_gal.exr`（作者 Ernie Wright，USRA），<https://svs.gsfc.nasa.gov/4851/>。这是去掉 Hipparcos/Tycho 亮星后的银河背景，银道坐标等距圆柱投影，中心为银经 0°，银经向左增加。NASA 的图像一般不受美国版权保护，使用时注明 NASA/SVS。程序内使用的是缩到 2048×1024 的 JPEG `resources/sky/milkyway_gal_2k.jpg`，并压低了银道面以外的背景，便于叠加显示。
+- 「显示设置」中的「银河背景」默认开启，可调「银河亮度」，选择会保存。3D 太阳系视图和地面视角都会显示；地面视角中银河随恒星时转动，并被地平线以下的地面遮挡，白天和暮光时随星空一起淡出。
+
+### 星座与恒星资料
+
+- 星座连线：Marc van der Sluys 的 ConstellationLines（<https://github.com/MarcvdSluys/ConstellationLines>，CC BY 4.0）。原始数据用亮星星表 HR 编号，生成时经耶鲁亮星星表（CDS V/50）的 HD 号对应到 Hipparcos 星，因此连线端点就是所绘恒星的位置。
+- 恒星所属星座：Davenhall & Leggett, Constellation Boundary Data（CDS VI/49），边界在 B1875 赤道坐标中给出。
+- 恒星常用名：IAU Catalog of Star Names（IAU WGSN），<https://www.iau.org/public/themes/naming_stars/>，CC BY 4.0。
+- 亮星中文名：为本程序整理的常用中文星名对照（约 180 颗），按 IAU 名称对应到 Hipparcos 编号。
+- 生成脚本：`tools/gen_sky_data.py`，输出 `gui/sky_data.cpp`。
+- 「显示设置」中「星座连线」默认开启，「星座名称」默认关闭，避免画面拥挤。在 3D 视图或地面视角点击一颗 6.5 等以内的亮星，会显示恒星资料卡片（中文名、IAU 名称、HIP 编号、星等、B−V、星座、赤经赤纬、光谱型、距离）。
 
 本工程核心移植工作大多在手机端用 [C4droid](https://blog.qaiu.top/archives/c4droid) 完成，代码格式较随意，但经多次迭代后精度与 JS 版完全一致，计算效率远高于 JS 版。
