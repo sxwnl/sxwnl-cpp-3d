@@ -3574,13 +3574,10 @@ void DrawViewportContent(Renderer& renderer, Scene& scene, gx::OrbitCamera& cam,
             ImVec2 dd = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left);
             if (dd.x*dd.x + dd.y*dd.y < 25.0f) {
                 int hit = hitBodyAtMouse();
-                if (hit == -1) {
-                    int star = PickStar3D(scene, ps, renderer, origin, (float)w, (float)h, io.MousePos);
-                    if (star >= 0) ps.selectedStar = star;
-                    else ps.selectedStar = -1;
-                } else {
-                    ps.selectedStar = -1;
-                }
+                // Stars stay visible in the solar-system view, but clicking
+                // them is too easy to do by accident among the orbits. Star
+                // picking stays on the ground sky view.
+                ps.selectedStar = -1;
                 if (hit != -1) {
                     selectHit(hit, false);
                     if (hit != kPickMoon) {
@@ -3610,8 +3607,9 @@ void DrawViewportContent(Renderer& renderer, Scene& scene, gx::OrbitCamera& cam,
     }
 
     DrawConstellationNames3D(scene, ps, renderer, origin, (float)w, (float)h);
-    DrawStarInfoCard(ps, origin, (float)w, (float)h);
-    DrawSelectedStar3D(scene, ps, renderer, origin, (float)w, (float)h);
+    // Do not show a star card or selection ring in the solar-system view,
+    // including a selection carried over from the ground sky.
+    ps.selectedStar = -1;
 
     // Body labels and viewport overlays.
     ImDrawList* dl = ImGui::GetWindowDrawList();
